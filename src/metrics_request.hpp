@@ -47,9 +47,14 @@ struct BucketGrid {
     const int64_t offset = t - origin_ms;
     return origin_ms + (offset >= 0 ? offset / size_ms : -((-offset + size_ms - 1) / size_ms)) * size_ms;
   }
-  // The SQL that gives the bucket (ms) of a DateTime64 column.
+  // The SQL that gives the bucket (ms) of a DateTime or DateTime64 column.
   std::string sql(const std::string& column) const;
 };
+
+// The SQL that gives the Unix time (ms) of a DateTime or DateTime64 column.
+// toUnixTimestamp64Milli accepts only a DateTime64. So the column goes through toDateTime64(..., 3) first.
+// For a DateTime64(9) column, the result is the same: both cut the time to the millisecond.
+std::string epoch_ms_sql(const std::string& column);
 
 struct CatalogRequest {
   TimeWindow window;

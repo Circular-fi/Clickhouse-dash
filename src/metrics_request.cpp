@@ -145,8 +145,12 @@ bool guarded(ApiError* error, Fn&& fn, const char* code = "invalid_metrics_reque
 
 }  // namespace
 
+std::string epoch_ms_sql(const std::string& column) {
+  return "toUnixTimestamp64Milli(toDateTime64(" + column + ", 3))";
+}
+
 std::string BucketGrid::sql(const std::string& column) const {
-  return std::to_string(origin_ms) + " + intDiv(toUnixTimestamp64Milli(" + column + ") - " + std::to_string(origin_ms) + ", " +
+  return std::to_string(origin_ms) + " + intDiv(" + epoch_ms_sql(column) + " - " + std::to_string(origin_ms) + ", " +
          std::to_string(size_ms) + ") * " + std::to_string(size_ms);
 }
 
