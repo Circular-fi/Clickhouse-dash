@@ -61,9 +61,13 @@ const COLUMN_DEFS = {
   trace: { label: "TraceId", width: "minmax(96px, 150px)" },
   span: { label: "SpanId", width: "minmax(80px, 128px)" },
   scope: { label: "Scope", width: "minmax(80px, 140px)" },
+  event: { label: "EventName", width: "minmax(96px, 150px)" },
   body: { label: "Body", width: "minmax(0, 1fr)" },
 };
-const OPTIONAL_COLUMNS = ["time", "severity", "service", "host", "trace", "span", "scope"];
+const OPTIONAL_COLUMNS = ["time", "severity", "service", "host", "trace", "span", "scope", "event"];
+// The newer exporter layouts have the column EventName. An older table has not: the page then shows no EventName column and no EventName field.
+// The meta route says which (features.event_name). Before the meta is known, the column is not offered.
+const eventNameAvailable = () => model.meta?.features?.event_name === true;
 
 const model = {
   meta: null,
@@ -352,7 +356,7 @@ function addFilterText(text) {
 // Several checked values of one key match any of them.
 
 const FIELD_MAPS = { log: "LogAttributes", resource: "ResourceAttributes", scope: "ScopeAttributes" };
-const FIELD_COLUMNS = ["ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion"];
+const FIELD_COLUMNS = ["ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion", "EventName"];
 let fields = null;
 
 // The key of a field filter is written as LogAttributes.<key> (one map) or as the column name.
@@ -633,8 +637,8 @@ function renderStatus() {
 // Time, Level and Body always stay. The span table does the same beside its panel.
 const BODY_MIN_PX = 320;
 // The widths of the columns (their grid maximum). Body competes with these widths.
-const COLUMN_MIN_PX = { time: 176, severity: 64, service: 150, host: 150, trace: 150, span: 128, scope: 140 };
-const DROP_ORDER = ["scope", "span", "trace", "host", "service"];
+const COLUMN_MIN_PX = { time: 176, severity: 64, service: 150, host: 150, trace: 150, span: 128, scope: 140, event: 150 };
+const DROP_ORDER = ["event", "scope", "span", "trace", "host", "service"];
 function shownCols() {
   if (CARDS) return CARD_COLUMNS;
   const viewport = byId("logsTableViewport");
@@ -677,6 +681,7 @@ function cellHtml(row, col) {
     case "trace": return `<span role="gridcell" class="logsCell logsCell--mono" title="${esc(row.trace_id)}">${esc(row.trace_id)}</span>`;
     case "span": return `<span role="gridcell" class="logsCell logsCell--mono" title="${esc(row.span_id)}">${esc(row.span_id)}</span>`;
     case "scope": return `<span role="gridcell" class="logsCell" title="${esc(row.scope_name)}">${esc(row.scope_name)}</span>`;
+    case "event": return `<span role="gridcell" class="logsCell" title="${esc(row.event_name || "")}">${esc(row.event_name || "")}</span>`;
     case "body": return `<span role="gridcell" class="logsCell logsCell--body">${esc(row.body)}</span>`;
     default: {
       const value = attrValue(row, col.replace(/^attr:/, ""));
@@ -851,7 +856,7 @@ function renderColumnsMenu() {
     h("input", { type: "checkbox", value: col, checked: model.cols.includes(col) }),
     h("span", { class: "logsMultiPicker__name" }, label));
   h.replace(menu,
-    OPTIONAL_COLUMNS.map((col) => option(col, COLUMN_DEFS[col].label)),
+    OPTIONAL_COLUMNS.filter((col) => col !== "event" || eventNameAvailable()).map((col) => option(col, COLUMN_DEFS[col].label)),
     attrCols.map((col) => option(col, col.slice(5))),
     h("form", { class: "logsColumnsAdd", "data-columns-add": true },
       h("input", { type: "text", placeholder: "Attribute column, e.g. http.route", "aria-label": "Add attribute column", spellcheck: "false" }),
@@ -1307,6 +1312,7 @@ function renderSidePanel() {
             row.span_id ? fieldRow("SpanId", "SpanId", row.span_id, { mono: true }) : null,
             row.scope_name ? fieldRow("ScopeName", "ScopeName", row.scope_name) : null,
             row.scope_version ? fieldRow("ScopeVersion", "ScopeVersion", row.scope_version) : null,
+            row.event_name ? fieldRow("EventName", "EventName", row.event_name) : null,
           ].filter(Boolean), { className: "logsFields" })}
         </section>
         ${mapSectionHtml("Log attributes", "LogAttributes", row.log_attributes)}
@@ -1481,6 +1487,8 @@ async function loadMeta() {
     model.metaError = "";
     if (model.meta.enabled === false) model.metaError = model.meta.message || "OTel logs are disabled.";
     else if (model.meta.table_exists === false || model.meta.schema_ok === false) model.metaError = model.meta.message || "The logs table is not available.";
+    // A table without EventName has no such column to show. A column of the URL (cols=event) that the host cannot give is dropped.
+    if (!model.metaError && !eventNameAvailable() && model.cols.includes("event")) model.cols = model.cols.filter((col) => col !== "event");
   } catch (error) {
     if (!req.isCurrent() || util.isAbort(error)) return false;
     model.meta = null;

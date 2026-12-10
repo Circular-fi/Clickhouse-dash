@@ -394,6 +394,10 @@ bool is_trace_id_expr(std::string_view expr) {
   return expr == "TraceId" || expr == "`TraceId`";
 }
 
+bool is_event_name_expr(std::string_view expr) {
+  return expr == "EventName" || expr == "`EventName`";
+}
+
 std::string build_logs_meta(const OtelSettings& otel, const std::string& host_id, const TableInfo& table) {
   const LogSettings& logs = otel.logs;
   rapidjson::StringBuffer sb;
@@ -436,11 +440,15 @@ std::string build_logs_meta(const OtelSettings& otel, const std::string& host_id
   const bool has_trace_id = table.column("TraceId") != nullptr;
   const bool has_span_id = table.column("SpanId") != nullptr;
   const bool has_body = table.column("Body") != nullptr;
+  // The newer exporter layouts have EventName. An older table has not, and then the Logs page hides the field.
+  const bool has_event_name = table.column("EventName") != nullptr;
 
   const SkipIndexInfo* trace_index = nullptr;
   const SkipIndexInfo* body_index = nullptr;
+  const SkipIndexInfo* event_name_index = nullptr;
   for (const auto& index : table.skip_indexes) {
     if (!trace_index && is_trace_id_expr(index.expr)) trace_index = &index;
+    if (!event_name_index && is_event_name_expr(index.expr)) event_name_index = &index;
     if (!body_index && is_body_expr(index.expr)) body_index = &index;
   }
 
@@ -474,6 +482,9 @@ std::string build_logs_meta(const OtelSettings& otel, const std::string& host_id
   w.Key("trace_id_index");
   if (trace_index) write_skip_index(w, *trace_index);
   else w.Null();
+  w.Key("event_name_index");
+  if (has_event_name && event_name_index) write_skip_index(w, *event_name_index);
+  else w.Null();
   w.Key("body_index");
   if (body_index) {
     w.StartObject();
@@ -503,6 +514,8 @@ std::string build_logs_meta(const OtelSettings& otel, const std::string& host_id
   w.Key("body_search"); w.Bool(schema_ok && effective != "off");
   w.Key("trace_correlation"); w.Bool(has_trace_id && has_span_id);
   w.Key("trace_id_index"); w.Bool(trace_index != nullptr);
+  w.Key("event_name"); w.Bool(has_event_name);
+  w.Key("event_name_index"); w.Bool(has_event_name && event_name_index != nullptr);
   w.Key("traces_enabled"); w.Bool(otel.traces.enabled);
   w.Key("log_attributes"); w.Bool(attribute_kind(table.column("LogAttributes")) == "map" ||
                                    attribute_kind(table.column("LogAttributes")) == "json");

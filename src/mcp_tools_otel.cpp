@@ -236,8 +236,18 @@ std::string tool_get_trace(Ctx& ctx, const rapidjson::Value& args) {
                         [&](Writer& w) { w.Key("trace_id"); put(w, trace_id); }, {"service", "operation", "status_message"});
 }
 
+// Whether the logs table of the host has the column EventName. The newer exporter layouts have it, an older table has not.
+// One bounded read of system.columns (the system user), only when the call needs the answer.
+bool logs_have_event_name(Ctx& ctx) {
+  const McpDbResult res = run(ctx,
+      "SELECT count() FROM system.columns WHERE database = " + sql::quote_string(obs(ctx).logs_database) + " AND `table` = " +
+          sql::quote_string(obs(ctx).logs_table) + " AND name = 'EventName'",
+      ctx.system_schema_limits);
+  return !res.rows.empty() && !res.rows[0].empty() && cell_u64(res.rows[0][0]) > 0;
+}
+
 std::string tool_search_logs(Ctx& ctx, const rapidjson::Value& args) {
-  reject_unknown(args, {"host", "service", "severity", "contains", "trace_id", "since_minutes", "limit"});
+  reject_unknown(args, {"host", "service", "severity", "contains", "trace_id", "event_name", "since_minutes", "limit"});
   resolve_host(ctx, args);
   need_logs(ctx);
   const int64_t minutes = since_minutes(ctx, args);
@@ -262,13 +272,28 @@ std::string tool_search_logs(Ctx& ctx, const rapidjson::Value& args) {
     if (!hex_id(*trace)) fail("invalid_argument", "trace_id must be 32 hexadecimal characters");
     where += " AND TraceId = " + sql::quote_string(*trace);
   }
+  // An exact match on EventName (the skip index of the exporter serves it). The records then carry their event_name.
+  // A table without the column gives a clear refusal, not a failed query.
+  const auto event_name = opt_string(args, "event_name", 256);
+  const bool with_event_name = event_name && !event_name->empty();
+  if (with_event_name) {
+    if (!logs_have_event_name(ctx)) {
+      fail("invalid_argument", "event_name needs the column EventName, and the logs table of this host has none (an older exporter table layout)");
+    }
+    where += " AND EventName = " + sql::quote_string(*event_name);
+  }
+  std::vector<const char*> names = {"time", "service", "severity", "severity_number", "trace_id", "span_id", "message", "message_truncated"};
+  std::vector<std::string> untrusted = {"service", "message"};
+  if (with_event_name) {
+    names.push_back("event_name");
+    untrusted.emplace_back("event_name");
+  }
   const McpDbResult res = run(ctx,
       "SELECT toString(Timestamp) AS time, ServiceName, SeverityText, SeverityNumber, TraceId, SpanId, substringUTF8(Body, 1, 2000) AS message, "
-      "lengthUTF8(Body) > 2000 AS message_truncated FROM " +
+      "lengthUTF8(Body) > 2000 AS message_truncated" + std::string(with_event_name ? ", toString(EventName) AS event_name" : "") + " FROM " +
           qualified(obs(ctx).logs_database, obs(ctx).logs_table) + " WHERE " + where + " ORDER BY Timestamp DESC LIMIT " + std::to_string(limit + 1),
       ctx.system_limits);
-  return finish_records(ctx, res, "records", {"time", "service", "severity", "severity_number", "trace_id", "span_id", "message", "message_truncated"},
-                        limit, [&](Writer& w) { w.Key("since_minutes"); w.Int64(minutes); }, {"service", "message"});
+  return finish_records(ctx, res, "records", names, limit, [&](Writer& w) { w.Key("since_minutes"); w.Int64(minutes); }, untrusted);
 }
 
 std::string tool_list_metrics(Ctx& ctx, const rapidjson::Value& args) {

@@ -17,7 +17,7 @@ namespace {
 
 using sql::quote_ident;
 
-const char* const kTopLevelColumns[] = {"ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion"};
+const char* const kTopLevelColumns[] = {"ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion", "EventName"};
 
 bool attribute_column(const std::string& type) { return type.rfind("Map(", 0) == 0 || type.rfind("JSON", 0) == 0; }
 
@@ -53,6 +53,7 @@ LogsSchema schema_from_columns(const std::map<std::string, std::string>& columns
   schema.trace_flags = has("TraceFlags");
   schema.scope_name = has("ScopeName");
   schema.scope_version = has("ScopeVersion");
+  schema.event_name = has("EventName");
   schema.log_attributes = has("LogAttributes") && attribute_column(type_of("LogAttributes"));
   schema.resource_attributes = has("ResourceAttributes") && attribute_column(type_of("ResourceAttributes"));
   schema.scope_attributes = has("ScopeAttributes") && attribute_column(type_of("ScopeAttributes"));
@@ -151,7 +152,7 @@ bool build_filters(const OtelSettings& otel, const LogsSchema& schema, const Fil
   }
 
   // attr=key=value and attr=key!=value are the forms. A bare key matches LogAttributes or ResourceAttributes. LogAttributes.<key> and ResourceAttributes.<key>
-  // pick one map. ServiceName, SeverityText, TraceId, SpanId, ScopeName and ScopeVersion compare the column. Several key=value filters of
+  // pick one map. ServiceName, SeverityText, TraceId, SpanId, ScopeName, ScopeVersion and EventName compare the column. Several key=value filters of
   // one key match any of their values (the checked values of the Fields panel, as in the Traces attribute facets). Each key!=value filter
   // excludes its value.
   if (input.attrs.size() > kMaxAttrFilters) {
@@ -179,8 +180,9 @@ bool build_filters(const OtelSettings& otel, const LogsSchema& schema, const Fil
     }
     if (top_level) {
       if ((key == "TraceId" && !schema.trace_id) || (key == "SpanId" && !schema.span_id) || (key == "ScopeName" && !schema.scope_name) ||
-          (key == "ScopeVersion" && !schema.scope_version)) {
-        *error = invalid_filter("Column " + key + " is not in the logs table.");
+          (key == "ScopeVersion" && !schema.scope_version) || (key == "EventName" && !schema.event_name)) {
+        *error = invalid_filter("Column " + key + " is not in the logs table" +
+                                (key == "EventName" ? " (an older exporter table layout has no EventName)." : "."));
         return false;
       }
       predicate = quote_ident(key) + " = " + params.text(value);

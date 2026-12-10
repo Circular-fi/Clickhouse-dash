@@ -36,7 +36,7 @@ std::string attr_filter_key(const std::string& raw) {
   return raw.substr(0, raw[eq - 1] == '!' ? eq - 1 : eq);
 }
 
-const char* const kTopLevelColumns[] = {"ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion"};
+const char* const kTopLevelColumns[] = {"ServiceName", "SeverityText", "TraceId", "SpanId", "ScopeName", "ScopeVersion", "EventName"};
 
 bool top_level_column(const std::string& key) {
   return std::any_of(std::begin(kTopLevelColumns), std::end(kTopLevelColumns), [&](const char* c) { return key == c; });
@@ -150,8 +150,8 @@ bool parse_facet_values(const httplib::Request& req, FacetValuesRequest* out, Ap
   }
   if (request.key.empty() || request.key.size() > kFacetMaxKeyBytes) return bad("key must be 1 to 512 bytes.");
   if (request.scope == "column" && request.key != "ServiceName" && request.key != "SeverityText" && request.key != "ScopeName" &&
-      request.key != "ScopeVersion") {
-    return bad("column must be ServiceName, SeverityText, ScopeName or ScopeVersion.");
+      request.key != "ScopeVersion" && request.key != "EventName") {
+    return bad("column must be ServiceName, SeverityText, ScopeName, ScopeVersion or EventName.");
   }
   request.limit = int_param(req, "limit");
   request.filter = parse_filter_input(req);
