@@ -154,13 +154,13 @@ docker run -d --rm --name chdash-demo-ch -p 127.0.0.1:9000:9000 \
   -e CLICKHOUSE_USER=demo -e CLICKHOUSE_PASSWORD=demo-password clickhouse:26.7.5.10
 ```
 
-Download ClickHouse Dash, check the archive, and write the configuration. For arm64, use the archive `chdash_1.6.0_linux_arm64.tar.gz`. Each release also has archives for macOS.
+Download ClickHouse Dash, check the archive, and write the configuration. For arm64, use the archive `chdash_1.6.1_linux_arm64.tar.gz`. Each release also has archives for macOS.
 
 ```sh
-curl -fsSLO https://github.com/Circular-fi/Clickhouse-dash/releases/download/v1.6.0/chdash_1.6.0_linux_amd64.tar.gz
-curl -fsSLO https://github.com/Circular-fi/Clickhouse-dash/releases/download/v1.6.0/SHA256SUMS
+curl -fsSLO https://github.com/Circular-fi/Clickhouse-dash/releases/download/v1.6.1/chdash_1.6.1_linux_amd64.tar.gz
+curl -fsSLO https://github.com/Circular-fi/Clickhouse-dash/releases/download/v1.6.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf chdash_1.6.0_linux_amd64.tar.gz
+tar -xzf chdash_1.6.1_linux_amd64.tar.gz
 cat > config.hcl <<'EOF'
 server { listen_host = "127.0.0.1" }
 access { mode = "open" }
