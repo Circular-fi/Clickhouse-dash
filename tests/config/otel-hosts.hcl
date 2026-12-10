@@ -1,5 +1,6 @@
 # The OpenTelemetry tables per host: two hosts of the same ClickHouse server, the second with other tables (empty copies of
-# tests/clickhouse-init/02-frontend-fixtures.sql, database otel_alt), no traces, a third without logs, and a fourth whose logs are in a database that the system user may not read. Used by
+# tests/clickhouse-init/02-frontend-fixtures.sql, database otel_alt), no traces, a third without logs, a fourth whose logs are in a database that the system user may not read,
+# and a fifth whose logs table has the column EventName (the newer exporter layout; every other host reads a table without it). Used by
 # tests/backend-functional/test_otel_hosts.py (OTEL_HOSTS_BASE_URL); its tests are skipped without it.
 server {
   listen_host = "0.0.0.0"
@@ -66,6 +67,17 @@ clickhouse {
     observability {
       traces { enabled = false }
       logs   { database = "not_granted_db"  table = "logs" }
+      metrics { enabled = false }
+    }
+  }
+  host {
+    name       = "events"
+    runner_uri = "clickhouse://chdash_runner@clickhouse:9000"
+    runner_password_file = "/run/secrets/chdash-test/pw-chdash_runner"
+    system_uri = "clickhouse://chdash_system@clickhouse:9000"
+    system_password_file = "/run/secrets/chdash-test/pw-chdash_system"
+    observability {
+      logs    { database = "otel_alt"  table = "logs_event" }
       metrics { enabled = false }
     }
   }

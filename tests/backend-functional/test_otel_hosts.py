@@ -1,7 +1,8 @@
 """The OpenTelemetry tables per host (docs/configuration.md, "observability").
 
-Three hosts of one ClickHouse server (tests/config/otel-hosts.hcl): `main` has the tables of the `observability` block, `alt`
-has its own logs and metrics tables (empty copies in the database otel_alt) and no traces, `nologs` has no logs. Each request is served
+Hosts of one ClickHouse server (tests/config/otel-hosts.hcl): `main` has the tables of the `observability` block, `alt`
+has its own logs and metrics tables (empty copies in the database otel_alt) and no traces, `nologs` has no logs, and `events` has a logs
+table with the column EventName (the newer exporter layout, six fixed rows). Each request is served
 with the settings of the host that it names, so the same route answers differently from a host to another.
 """
 
@@ -30,7 +31,7 @@ def ok(path: str, host: str, **params) -> dict:
 
 def test_the_hosts_are_all_healthy_and_the_signals_are_on_for_the_instance():
     hosts = SESSION.get(f"{BASE}/api/hosts", timeout=30).json()["hosts"]
-    assert [h["id"] for h in hosts] == ["main", "alt", "nologs", "denied"]
+    assert [h["id"] for h in hosts] == ["main", "alt", "nologs", "denied", "events"]
     features = SESSION.get(f"{BASE}/api/version", timeout=30).json()["features"]
     # A signal is on when it is on for at least one host: the pages exist, each request answers for its host.
     assert features["traces"]["enabled"] and features["logs"]["enabled"] and features["metrics"]["enabled"]
@@ -81,9 +82,92 @@ def test_the_access_audit_reads_the_tables_of_each_host():
     # The system user reads otel and otel_alt: nothing is missing there (the audit checks the tables of each host). The host
     # whose logs are in a database that the user may not read is told so, with the table of that host.
     audit = {h["id"]: h["access"] for h in SESSION.get(f"{BASE}/api/hosts", timeout=30).json()["hosts"]}
-    for name in ("main", "alt", "nologs"):
+    for name in ("main", "alt", "nologs", "events"):
         assert audit[name]["system_missing"] == [], (name, audit[name])
     assert "SELECT ON not_granted_db.logs" in audit["denied"]["system_missing"], audit["denied"]
     # The page says it too, instead of "table missing".
     response = get("/api/logs/meta", "denied")
     assert response.status_code == 503 and response.json()["error_code"] == "logs_table_not_granted", response.text
+
+
+# ---- The column EventName (docs/logs.md, "EventName"): the host `events` has it, `main` and `alt` have a table without it ----
+
+EVENT_T0_MS = 1789207200000  # 2026-09-12 10:00:00 UTC: the first of the six rows of the table, one row every 10 seconds
+EVENT_DAY = {"start_ms": EVENT_T0_MS - 3600000, "end_ms": EVENT_T0_MS + 3600000}
+EVENT_TRACE = "00000000000000000000000000000e01"
+
+
+def test_the_meta_says_whether_the_table_has_event_name():
+    events = ok("/api/logs/meta", "events")
+    assert (events["database"], events["table"], events["schema_ok"]) == ("otel_alt", "logs_event", True)
+    assert events["features"]["event_name"] is True and events["features"]["event_name_index"] is True
+    assert events["event_name_index"]["name"] == "idx_event_name" and events["event_name_index"]["type"] == "bloom_filter"
+    for name in ("main", "alt"):
+        meta = ok("/api/logs/meta", name)
+        assert meta["features"]["event_name"] is False and meta["features"]["event_name_index"] is False, name
+        assert meta["event_name_index"] is None and "EventName" not in [c["name"] for c in meta["columns"]]
+
+
+def test_search_rows_carry_event_name_and_the_filter_matches_exactly():
+    rows = ok("/api/logs/search", "events", limit=50, **EVENT_DAY)["rows"]
+    assert len(rows) == 6 and all("event_name" in row for row in rows)
+    assert sorted(row["event_name"] for row in rows) == ["", "", "", "device.connect", "device.connect", "device.disconnect"]
+    connect = ok("/api/logs/search", "events", limit=50, attr="EventName=device.connect", **EVENT_DAY)["rows"]
+    assert sorted(row["body"] for row in connect) == ["device 1 connected", "device 2 connected"]
+    other = ok("/api/logs/search", "events", limit=50, attr="EventName!=device.connect", **EVENT_DAY)["rows"]
+    assert len(other) == 4 and all(row["event_name"] != "device.connect" for row in other)
+    either = ok("/api/logs/search", "events", limit=50, attr=["EventName=device.connect", "EventName=device.disconnect"], **EVENT_DAY)["rows"]
+    assert len(either) == 3
+    # An exact match, not a part of the name.
+    assert ok("/api/logs/search", "events", limit=50, attr="EventName=device", **EVENT_DAY)["rows"] == []
+    # The histogram, the patterns and the services take the same filter.
+    histogram = ok("/api/logs/histogram", "events", attr="EventName=device.disconnect", **EVENT_DAY)
+    assert histogram["totals"]["total"] == 1
+    assert ok("/api/logs/patterns", "events", attr="EventName=device.connect", **EVENT_DAY)["total"] == 2
+
+
+def test_the_context_of_a_record_carries_event_name():
+    rows = ok("/api/logs/search", "events", limit=50, attr="EventName=device.disconnect", **EVENT_DAY)["rows"]
+    ts_ns, tie = rows[0]["id"].split("-")
+    context = ok("/api/logs/context", "events", ts_ns=ts_ns, tie=tie, window_ms=60000, limit=10)
+    assert context["anchor_found"] and len(context["rows"]) >= 2
+    assert all("event_name" in row for row in context["rows"])
+    assert [row["event_name"] for row in context["rows"] if row["id"] == rows[0]["id"]] == ["device.disconnect"]
+
+
+def test_event_name_is_a_facet_of_the_table_that_has_it():
+    facets = ok("/api/logs/facets", "events", **EVENT_DAY)
+    assert "EventName" in facets["columns"]
+    assert ["column", "EventName", 3] in facets["keys"]
+    values = ok("/api/logs/facet_values", "events", scope="column", key="EventName", **EVENT_DAY)
+    assert values["values"] == [["", 3], ["device.connect", 2], ["device.disconnect", 1]]
+    # The values of a field leave out the filter of the field itself: the other values stay listed.
+    filtered = ok("/api/logs/facet_values", "events", scope="column", key="EventName", attr="EventName=device.connect", **EVENT_DAY)
+    assert {value for value, _ in filtered["values"]} == {"", "device.connect", "device.disconnect"}
+
+
+def test_the_trace_logs_of_a_table_with_event_name_carry_it():
+    start_ns, end_ns = (EVENT_T0_MS - 60000) * 1000000, (EVENT_T0_MS + 60000) * 1000000
+    answer = ok("/api/traces/logs", "events", trace_id=EVENT_TRACE, start_ns=start_ns, end_ns=end_ns)
+    assert answer["count"] == 4, answer
+    assert [log["event_name"] for log in answer["logs"]] == ["device.connect", "device.connect", "device.disconnect", ""]
+    # A table without the column has no such field in a log of a trace.
+    other = ok("/api/traces/logs", "main", trace_id=EVENT_TRACE, start_ns=start_ns, end_ns=end_ns)
+    assert other["count"] == 0 and other["logs"] == []
+
+
+def test_a_table_without_event_name_refuses_the_filter_and_works_for_the_rest():
+    main = ok("/api/logs/meta", "main")
+    end_ms = int(main["time_bounds"]["max_ms"])
+    window = {"start_ms": end_ms - 30 * 60 * 1000, "end_ms": end_ms}
+    for path, params in (("/api/logs/search", {"limit": 5}), ("/api/logs/histogram", {}), ("/api/logs/patterns", {}), ("/api/logs/facets", {})):
+        response = get(path, "main", attr="EventName=device.connect", **params, **window)
+        assert response.status_code == 400, (path, response.status_code, response.text[:300])
+        body = response.json()
+        assert body["error_code"] == "invalid_logs_filter" and "EventName" in body["message"] and "older exporter" in body["message"], body
+    refused = get("/api/logs/facet_values", "main", scope="column", key="EventName", **window)
+    assert refused.status_code == 400 and refused.json()["error_code"] == "logs_facet_unsupported", refused.text
+    # The same table answers a search without the filter: no row has the field, and EventName is not a facet.
+    rows = ok("/api/logs/search", "main", limit=5, **window)["rows"]
+    assert rows and all("event_name" not in row for row in rows)
+    assert "EventName" not in ok("/api/logs/facets", "main", **window)["columns"]
