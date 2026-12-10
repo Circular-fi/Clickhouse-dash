@@ -948,6 +948,8 @@ test.describe('logs on a table with EventName', () => {
     await expect(panel.locator('.kvList__key', { hasText: /^EventName$/ })).toHaveCount(0);
 
     // The Fields panel lists it under Record, with its values. A value filters exactly.
+    // The record panel folds the Fields panel, so the test closes it first.
+    await page.locator('#logsSideClose').click();
     await expect(field(page, 'EventName')).toBeVisible();
     expect(await field(page, 'EventName').locator('xpath=..').getAttribute('data-facet-group')).toBe('column');
     await field(page, 'EventName').locator('[data-facet-expand]').click();

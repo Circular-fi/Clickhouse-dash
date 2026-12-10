@@ -20,3 +20,4 @@ Base: release 1.6.0. These changes are on the branch `feat/logs-event-name`. No 
 
 - New native tests in `tests/native/logs_test.cpp` and `tests/native/mcp_test.cpp` (a table with the column, and a table without it).
 - The fixture `tests/clickhouse-init/05-otel-logs-metrics.sql` has the table `otel_alt.logs_event` (newer layout, six fixed rows). The host `events` of `tests/config/otel-hosts.hcl` reads it. The other hosts read a table without the column. `tests/backend-functional/test_otel_hosts.py` and `tests/frontend/specs/logs.spec.js` test both shapes. `tests/frontend/specs/trace-logs.spec.js` tests the logs of a trace.
+- `tests/backend-functional/test_mcp.py` checks that `search_logs` refuses `event_name` on a table without the column.
