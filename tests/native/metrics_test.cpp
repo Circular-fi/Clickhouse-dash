@@ -233,7 +233,9 @@ void test_the_bucket_grid() {
   CHECK_EQ(grid.floor(100000), int64_t(94567));
   CHECK_EQ(grid.floor(100), int64_t(-25433));
   CHECK_EQ(grid.floor(34567), int64_t(34567));
-  CHECK_EQ(grid.sql("TimeUnix"), std::string("34567 + intDiv(toUnixTimestamp64Milli(TimeUnix) - 34567, 60000) * 60000"));
+  // The column can be a DateTime or a DateTime64: toUnixTimestamp64Milli accepts only a DateTime64, so the column is converted first.
+  CHECK_EQ(grid.sql("TimeUnix"), std::string("34567 + intDiv(toUnixTimestamp64Milli(toDateTime64(TimeUnix, 3)) - 34567, 60000) * 60000"));
+  CHECK_EQ(epoch_ms_sql("e.1"), std::string("toUnixTimestamp64Milli(toDateTime64(e.1, 3))"));
   // The bucket starts of a window, and the part of a bucket that the window covers.
   TimeWindow window{100000, 400000};
   const auto timestamps = bucket_timestamps(grid, window);
@@ -429,6 +431,9 @@ void test_the_exemplars_statement_is_unchanged() {
   const auto histogram = exemplars_request({{"kind", "histogram"}, {"service", "api_service"}, {"metric", "http.server.request.duration"},
                                             {"start_ms", kStart24h.c_str()}, {"end_ms", kEndText.c_str()}});
   CHECK_EQ(inlined(exemplars_statement(table_of("histogram"), "1", histogram)), std::string(golden::kExemplars));
+  // A DateTime schema ("Exemplars.TimeUnix" Array(DateTime)) needs the conversion: a bare toUnixTimestamp64Milli(e.1) fails on it.
+  CHECK(exemplars_statement(table_of("histogram"), "1", histogram).sql.find("toUnixTimestamp64Milli(e.1)") == std::string::npos);
+  CHECK(exemplars_statement(table_of("histogram"), "1", histogram).sql.find("toUnixTimestamp64Milli(toDateTime64(e.1, 3))") != std::string::npos);
   const auto filtered = exemplars_request({{"kind", "histogram"}, {"service", "api_service"}, {"metric", "http.server.request.duration"},
                                            {"start_ms", kStart24h.c_str()}, {"end_ms", kEndText.c_str()}, {"filter", "span.name=x"}});
   CHECK_EQ(inlined(exemplars_statement(table_of("histogram"), "1", filtered)), std::string(golden::kExemplarsFiltered));

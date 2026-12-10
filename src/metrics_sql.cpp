@@ -368,7 +368,7 @@ Statement exemplars_statement(const std::string& table, const std::string& visib
   const std::string prewhere = metric_predicate(service, metric, request.window.start_ms, request.window.end_ms);
   const std::string filters = filters_sql(request.filters, params);
   out.sql =
-      "SELECT toString(" + request.grid.sql("e.1") + ") AS b, toString(toUnixTimestamp64Milli(e.1)), toString(e.2), e.3, e.4, attrs "
+      "SELECT toString(" + request.grid.sql("e.1") + ") AS b, toString(" + epoch_ms_sql("e.1") + "), toString(e.2), e.3, e.4, attrs "
       "FROM (SELECT arrayJoin(arrayZip(`Exemplars.TimeUnix`, `Exemplars.Value`, `Exemplars.TraceId`, `Exemplars.SpanId`)) AS e, "
       "toJSONString(Attributes) AS attrs FROM " + table + " PREWHERE " + prewhere + " WHERE " + visibility + filters +
       " AND notEmpty(`Exemplars.TraceId`)) WHERE notEmpty(e.3) AND e.1 >= " + start + " AND e.1 <= " + end +

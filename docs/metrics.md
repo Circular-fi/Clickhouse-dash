@@ -208,7 +208,9 @@ Parameters:
 - `limit` (top-K groups, default 20, 1..50).
 - Optional `step_ms`.
 
-**Buckets.** The route uses the smallest bucket size that gives at most 120 buckets. Sizes are: 10 s, 15 s, 30 s, 1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12 h, 1, 2, 7 d. In practice, this gives 60-120 buckets (1 h -> 30 s, 24 h -> 15 min, 7 d -> 2 h). The buckets lie on a grid anchored at `bucket_origin_ms`, as in the Traces analytics: `origin + intDiv(toUnixTimestamp64Milli(TimeUnix) - origin, size) * size`. Day buckets therefore start at the local midnight.
+**Buckets.** The route uses the smallest bucket size that gives at most 120 buckets. Sizes are: 10 s, 15 s, 30 s, 1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12 h, 1, 2, 7 d. In practice, this gives 60-120 buckets (1 h -> 30 s, 24 h -> 15 min, 7 d -> 2 h). The buckets lie on a grid anchored at `bucket_origin_ms`, as in the Traces analytics: `origin + intDiv(toUnixTimestamp64Milli(toDateTime64(TimeUnix, 3)) - origin, size) * size`. Day buckets therefore start at the local midnight.
+
+**Time columns.** The page reads `TimeUnix` and `StartTimeUnix` as `DateTime` or as `DateTime64(n)`. The exporter default is `DateTime64(9)`. A custom table can use `DateTime`. `toUnixTimestamp64Milli` accepts only a `DateTime64`. So each statement converts the column with `toDateTime64(<column>, 3)` first. For a `DateTime64(9)` column, the result is the same, because both forms cut the time to the millisecond. No setting is needed.
 
 `timestamps` is the dense grid from the bucket that holds `start_ms` to the bucket that holds `end_ms`. Each series has one value (or `null`) for each timestamp. Rates (`rate`, `count_rate`) divide by the seconds of the bucket inside the window. The window usually cuts the first and the last bucket. The rates therefore do not under-report them.
 
@@ -295,7 +297,7 @@ Per-series summaries do not fold any group. They set only `truncated: true`. A s
 Parameters: `kind` (not `summary`), `service`, `metric`, the window, `bucket_origin_ms`, `step_ms`, the filters as for series, `per_bucket` (1..20, default 3) and `limit` (1..2000, default 500). The route returns the largest exemplars of each bucket of each series:
 
 ```sql
-SELECT toString(<bucket of e.1>) AS b, toString(toUnixTimestamp64Milli(e.1)), toString(e.2), e.3, e.4, attrs
+SELECT toString(<bucket of e.1>) AS b, toString(toUnixTimestamp64Milli(toDateTime64(e.1, 3))), toString(e.2), e.3, e.4, attrs
 FROM (SELECT arrayJoin(arrayZip(`Exemplars.TimeUnix`, `Exemplars.Value`, `Exemplars.TraceId`, `Exemplars.SpanId`)) AS e,
              toJSONString(Attributes) AS attrs
       FROM otel.otel_metrics_histogram
