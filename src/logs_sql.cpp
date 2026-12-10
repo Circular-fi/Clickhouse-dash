@@ -110,7 +110,7 @@ std::string row_columns(const LogsSchema& schema) {
          opt(schema.scope_name, "toString(ScopeName)", "''") + ", " + opt(schema.scope_version, "toString(ScopeVersion)", "''") + ", " +
          opt(schema.log_attributes, "toJSONString(LogAttributes)", "'{}'") + ", " +
          opt(schema.resource_attributes, "toJSONString(ResourceAttributes)", "'{}'") + ", " +
-         opt(schema.scope_attributes, "toJSONString(ScopeAttributes)", "'{}'");
+         opt(schema.scope_attributes, "toJSONString(ScopeAttributes)", "'{}'") + (schema.event_name ? ", toString(EventName)" : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ SqlStatement services_statement(const LogsSchema& schema, const std::string& tab
 // ---------------------------------------------------------------------------
 // The facets
 
-const char* const kFacetColumns[4] = {"ServiceName", "SeverityText", "ScopeName", "ScopeVersion"};
+const char* const kFacetColumns[5] = {"ServiceName", "SeverityText", "ScopeName", "ScopeVersion", "EventName"};
 
 bool facet_column_known(const std::string& name) {
   return std::any_of(std::begin(kFacetColumns), std::end(kFacetColumns), [&](const char* c) { return name == c; });
@@ -239,6 +239,7 @@ bool facet_column_known(const std::string& name) {
 bool facet_column_present(const LogsSchema& schema, const std::string& name) {
   if (name == "ScopeName") return schema.scope_name;
   if (name == "ScopeVersion") return schema.scope_version;
+  if (name == "EventName") return schema.event_name;
   return name == "ServiceName" || name == "SeverityText";
 }
 

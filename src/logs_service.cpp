@@ -28,7 +28,8 @@ uint64_t to_u64(const std::string& text) {
   return value;
 }
 
-void read_rows(ChExecutor& db, const SqlStatement& statement, std::vector<LogRow>* rows) {
+// The statement has the column EventName (the last one) only when the table has it.
+void read_rows(ChExecutor& db, const SqlStatement& statement, bool event_name, std::vector<LogRow>* rows) {
   db.select(statement.sql, statement.params.list(), [&](const clickhouse::Block& block) {
     for (size_t r = 0; r < block.GetRowCount(); ++r) {
       LogRow row;
@@ -47,6 +48,7 @@ void read_rows(ChExecutor& db, const SqlStatement& statement, std::vector<LogRow
       row.log_attrs = ch_block_text_at(block, 12, r);
       row.resource_attrs = ch_block_text_at(block, 13, r);
       row.scope_attrs = ch_block_text_at(block, 14, r);
+      if (event_name) row.event_name = ch_block_text_at(block, 15, r);
       rows->push_back(std::move(row));
     }
   });
@@ -171,6 +173,7 @@ Result<SearchAnswer> LogsService::search(const RequestContext&, const HostSpec& 
   answer.start_ms = q.start_ms;
   answer.end_ms = q.end_ms;
   answer.limit = limit;
+  answer.event_name = o.schema.event_name;
   std::vector<LogRow>& rows = answer.rows;
   bool exhausted = false;
   bool budget_hit = false;
@@ -205,7 +208,7 @@ Result<SearchAnswer> LogsService::search(const RequestContext&, const HostSpec& 
           search_statement(o.schema, o.table, q, lo_ns, hi_ns, first && has_cursor ? std::optional<Cursor>(cursor) : std::nullopt,
                            limit - rows.size(), window_seconds);
       try {
-        read_rows(*o.db, statement, &rows);
+        read_rows(*o.db, statement, o.schema.event_name, &rows);
       } catch (const std::exception& e) {
         if (first || rows.empty() || classify_clickhouse_error(e).kind != ChErrorKind::Timeout) throw;
         // The service drops a partial window. A keyset page never skips a row.
@@ -317,9 +320,9 @@ Result<ContextAnswer> LogsService::context(const RequestContext&, const HostSpec
   std::vector<LogRow> older, newer;
   try {
     // Older records: [ts - window, anchor), newest first.
-    read_rows(*o.db, context_older_statement(o.schema, o.table, filter, params, ts_ns, tie, delta_ns, limit), &older);
+    read_rows(*o.db, context_older_statement(o.schema, o.table, filter, params, ts_ns, tie, delta_ns, limit), o.schema.event_name, &older);
     // The anchor and newer records: [anchor, ts + window], oldest first.
-    read_rows(*o.db, context_newer_statement(o.schema, o.table, filter, params, ts_ns, tie, delta_ns, limit), &newer);
+    read_rows(*o.db, context_newer_statement(o.schema, o.table, filter, params, ts_ns, tie, delta_ns, limit), o.schema.event_name, &newer);
   } catch (const std::exception& e) {
     o.db->invalidate();
     return Out::fail(error_from_clickhouse(e, "logs", "logs_context_failed"));
@@ -336,6 +339,7 @@ Result<ContextAnswer> LogsService::context(const RequestContext&, const HostSpec
 
   answer.source_host_id = source_host_id;
   answer.preset = preset;
+  answer.event_name = o.schema.event_name;
   answer.window_ms = window_ms;
   answer.range_start_ms = (ts_ns - delta_ns) / 1000000;
   answer.range_end_ms = (ts_ns + delta_ns) / 1000000;

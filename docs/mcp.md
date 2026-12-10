@@ -300,7 +300,7 @@ Observability holds the tools of the three signals, in sections: **Traces**, **L
 | `list_services` | observability | The services that sent spans or log records recently, with their errors. |
 | `search_traces` | observability | Recent traces by their root span: service, operation, status, minimum duration. |
 | `get_trace` | observability | Every span of one trace, in time order. |
-| `search_logs` | observability | Recent log records: service, lowest severity, a text, a trace. |
+| `search_logs` | observability | Recent log records: service, lowest severity, a text, a trace, an event name. |
 | `list_metrics` | observability | The metrics reported recently, with their kind, unit and description. |
 | `query_metric` | observability | One metric as a time series. |
 | `run_query` | sql | One read-only SQL statement. |
@@ -701,7 +701,7 @@ Untrusted text is text that ChDash did not write. Examples are a cell of a user 
 | `list_databases`, `list_tables` | `comment` of each database or table. |
 | `describe_table` | `create_table_query` and `comment` of the table; `default_expression` and `comment` of each column. `create_table_query_truncated` is next to it. |
 | `list_services`, `search_traces`, `get_trace` | `service`, `operation` and `status_message` of each row. |
-| `search_logs` | `service` and `message` of each record. `message_truncated` is next to it when the message has more than 2000 characters. |
+| `search_logs` | `service` and `message` of each record. `event_name` is there too, when the call has the argument `event_name`. `message_truncated` is next to it when the message has more than 2000 characters. |
 | `list_metrics` | `name`, `unit` and `description` of each metric. |
 | The API tools, `mcp_analysis_my_usage`, `mcp_analysis_all_usage` | The whole answer of the route: `{"data_notice": "...", "untrusted": {...the answer of the route...}}`. A route mixes the figures of the server with the text of the data. The text includes names, rows, log lines, query texts and the names that clients give themselves. ChDash does not separate them. |
 
@@ -732,7 +732,7 @@ The result of a list has `count`, `truncated` (more rows existed) and `elapsed_m
 | `list_services` | `signal` (`traces` default, or `logs`), `since_minutes` | `services`: `service`, `spans`, `errors`, `avg_ms` (for logs: `records`, `errors`). |
 | `search_traces` | `service`, `operation` (a part of the span name), `status` (`Error`, `Ok`, `Unset`), `min_duration_ms`, `order` (`recent` default, or `slowest`), `since_minutes`, `limit` | `traces`: `trace_id`, `service`, `operation`, `started`, `duration_ms`, `status`. A trace is its root span, which is the span with no parent. |
 | `get_trace` | `trace_id` (32 hexadecimal characters) | `trace_id`, `spans`: `span_id`, `parent_span_id`, `service`, `operation`, `kind`, `started`, `duration_ms`, `status`, `status_message`. The window of the trace comes from `traces.trace_index_table` when that setting is set. The result is `trace_not_found` if no span matches. |
-| `search_logs` | `service`, `severity` (`trace`, `debug`, `info`, `warn`, `error`: the lowest level), `contains` (not case sensitive), `trace_id`, `since_minutes`, `limit` | `records`: `time`, `service`, `severity`, `severity_number`, `trace_id`, `span_id`, `message` (cut at 2000 characters). |
+| `search_logs` | `service`, `severity` (`trace`, `debug`, `info`, `warn`, `error`: the lowest level), `contains` (not case sensitive), `trace_id`, `event_name` (the exact value of the column `EventName`), `since_minutes`, `limit` | `records`: `time`, `service`, `severity`, `severity_number`, `trace_id`, `span_id`, `message` (cut at 2000 characters), and `event_name` when the call has the argument `event_name`. |
 | `list_metrics` | `service`, `filter` (a glob on the name), `since_minutes` | `metrics`: `kind` (`gauge`, `sum`, `histogram`), `name`, `unit`, `description`. |
 | `query_metric` | `metric` (required), `kind`, `service`, `aggregation`, `step_seconds`, `since_minutes` | `series`: `time`, `value`, `points`; and `metric`, `kind`, `aggregation`, `step_seconds`. `kind` is looked up in the three tables when the call does not give it. Gauges and sums have `avg`, `min`, `max`, `sum` and `last`; histograms have `avg`, `sum` and `count`. Series that differ by attributes are merged in each point. The result is `metric_not_found` when no table has the metric in the window. |
 
@@ -750,6 +750,7 @@ How the API tools work:
   - **One identity for every tool:** the MCP user is the **runner**. The system user keeps its role for the pages. The runner decides what is visible and what the data is. The system user only adds figures (sizes, parts, disks) to the objects that the runner can read. It also reads the System page and the OpenTelemetry tables of Traces, Logs and Metrics, as the pages do.
   - For example, an MCP user that reads two databases makes `explorer_catalog` list those two databases. `explorer_table` of any other table is `not_found`. With an MCP user that reads no `otel` table, `traces_search` still answers, because the system user reads the table.
   - **The simple tools of Observability** (`list_services`, `search_traces`, `get_trace`, `search_logs`, `list_metrics`, `query_metric`) are not routes of the API. They run their own bounded SQL, with `readonly = 1` and the limits of the key. They use the system user of the host, as the pages do. They overlap with the pages' tools of the same signal.
+    The tool `search_logs` with the argument `event_name` reads `system.columns` first (system user, one bounded read). A logs table without the column `EventName` gives `invalid_argument`, and no query runs on the logs table. The tools `logs_*` and `traces_logs` give `event_name` in their rows when the table has the column. Without the column, a filter on `EventName` gives `400 invalid_logs_filter`.
   - **Query library:** no ClickHouse user is involved. The library is a file of ChDash.
   - **How it works:** no second instance runs. For each host that has an `mcp_uri`, the configuration holds one more entry. Only the tools can name this entry (`<host>\x1fmcp`: runner = the MCP user, system user as it is, `src/mcp_identity.hpp`).
   - A tool calls the handler of the route **in the process**. This needs no second request, no socket and no second worker thread. The call runs with the context of an MCP call (`src/request_context.hpp`). Only the call itself can set this context.
@@ -832,7 +833,7 @@ How the API tools work:
 
 | Tool | Route | Use |
 | --- | --- | --- |
-| `logs_meta` | `GET /api/logs/meta` | How the log table looks on this host (columns, text search mode). |
+| `logs_meta` | `GET /api/logs/meta` | How the log table looks on this host (columns, text search mode, `features.event_name`). |
 | `logs_histogram` | `GET /api/logs/histogram` | Record counts over time by severity class. |
 | `logs_context` | `GET /api/logs/context` | The records around one record. |
 | `logs_patterns` | `GET /api/logs/patterns` | The message templates into which the matching records fall, with counts (Drain). |

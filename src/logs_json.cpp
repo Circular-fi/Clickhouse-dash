@@ -21,7 +21,8 @@ void write_raw_object(JsonWriter& w, const std::string& json) {
   else w.RawValue("{}", 2, rapidjson::kObjectType);
 }
 
-void write_row(JsonWriter& w, const LogRow& row) {
+// `event_name`: the table has the column EventName. A table without it has no such field in a row (not an empty one).
+void write_row(JsonWriter& w, const LogRow& row, bool event_name) {
   w.StartObject();
   w.Key("id"); write_json_text(w, cursor_text(Cursor{row.ts_ns, row.tie}));
   w.Key("ts_ns"); write_json_text(w, std::to_string(row.ts_ns));
@@ -39,6 +40,7 @@ void write_row(JsonWriter& w, const LogRow& row) {
   w.Key("trace_flags"); w.Int(row.trace_flags);
   w.Key("scope_name"); write_json_text(w, row.scope_name);
   w.Key("scope_version"); write_json_text(w, row.scope_version);
+  if (event_name) { w.Key("event_name"); write_json_text(w, row.event_name); }
   w.Key("log_attributes"); write_raw_object(w, row.log_attrs);
   w.Key("resource_attributes"); write_raw_object(w, row.resource_attrs);
   w.Key("scope_attributes"); write_raw_object(w, row.scope_attrs);
@@ -95,7 +97,7 @@ std::string search_json(const SearchAnswer& a) {
   w.Key("limit"); w.Uint64(a.limit);
   w.Key("mode"); w.String("page");
   w.Key("rows"); w.StartArray();
-  for (const auto& row : a.rows) write_row(w, row);
+  for (const auto& row : a.rows) write_row(w, row, a.event_name);
   w.EndArray();
   w.Key("row_count"); w.Uint64(a.rows.size());
   w.Key("next_cursor");
@@ -167,7 +169,7 @@ std::string context_json(const ContextAnswer& a) {
   if (a.has_anchor) write_json_text(w, a.anchor_id); else w.Null();
   w.Key("anchor_found"); w.Bool(a.anchor_found);
   w.Key("rows"); w.StartArray();
-  for (const auto& row : a.rows) write_row(w, row);
+  for (const auto& row : a.rows) write_row(w, row, a.event_name);
   w.EndArray();
   w.Key("before_count"); w.Uint64(a.before_count);
   w.Key("after_count"); w.Uint64(a.after_count);

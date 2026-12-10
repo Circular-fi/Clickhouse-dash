@@ -8152,6 +8152,34 @@ void test_observability() {
     CHECK_EQ(id(call(tools, all, "search_logs", R"({"trace_id":"nope"})")), std::string("invalid_argument"));
   }
 
+  // search_logs with event_name: the table has the column EventName, or it has not.
+  {
+    db.calls.clear();
+    db.rules = {{"FROM system.columns", table_of({"n"}, {{"1"}})},
+                {"FROM `otel`.`otel_logs`", table_of({"t", "s", "sev", "n", "tr", "sp", "b", "cut", "e"},
+                    {{"\"2026-10-08 10:00:00.000000000\"", "\"checkout\"", "\"INFO\"", "9", "\"\"", "\"\"", "\"paid\"", "0", "\"order.paid\""}})}};
+    const auto doc = call(tools, all, "search_logs", R"({"event_name":"order.paid"})");
+    CHECK_EQ(doc["records"].Size(), 1u);
+    CHECK_EQ(std::string(doc["records"][0]["untrusted"]["event_name"].GetString()), std::string("order.paid"));
+    CHECK(!doc["records"][0].HasMember("event_name"));
+    // One bounded read of system.columns by the system user, then the exact match on the column.
+    CHECK_EQ(db.calls.size(), size_t(2));
+    CHECK(contains(db.calls[0].sql, "name = 'EventName'") && contains(db.calls[0].sql, "database = 'otel'"));
+    CHECK(contains(db.calls[1].sql, "AND EventName = 'order.paid'") && contains(db.calls[1].sql, "toString(EventName) AS event_name"));
+    // Without the argument, the call does not read system.columns, and the records have no event_name.
+    db.calls.clear();
+    const auto plain = call(tools, all, "search_logs", "{}");
+    CHECK_EQ(db.calls.size(), size_t(1));
+    CHECK(!contains(db.calls[0].sql, "EventName"));
+    // A table without the column: a clear refusal that names the argument and the reason, and no query on the log table.
+    db.calls.clear();
+    db.rules = {{"FROM system.columns", table_of({"n"}, {{"0"}})}};
+    CHECK_EQ(id(call(tools, all, "search_logs", R"({"event_name":"order.paid"})")), std::string("invalid_argument"));
+    CHECK_EQ(db.calls.size(), size_t(1));
+    CHECK(!contains(db.calls[0].sql, "otel_logs`"));
+    (void)plain;
+  }
+
   // list_metrics and query_metric.
   {
     db.calls.clear();

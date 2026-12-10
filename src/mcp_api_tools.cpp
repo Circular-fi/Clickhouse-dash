@@ -8,7 +8,8 @@
   "`tag_missing`, `min_duration_ms`, `max_duration_ms`."
 #define LOG_FILTERS                                                                                            \
   "Filters: `service` (a list means any of), `severity_min` (a SeverityNumber from 0 to 24: 9 info, 13 warn, "  \
-  "17 error), `q` (words in the message), `filter` (`[log:|resource:|scope:]key=value`)."
+  "17 error), `q` (words in the message), `filter` (`[log:|resource:|scope:]key=value`). The key `EventName` matches the "  \
+  "column exactly. It needs a table with that column (`features.event_name` of logs_meta)."
 
 namespace chdash {
 
@@ -152,7 +153,7 @@ const std::vector<McpApiTool>& mcp_api_tools() {
        "GET", "/api/traces/span", McpApiScope::Free, "traces"},
       {"traces_logs", "observability", "Logs of a trace",
        "The log records written during one trace (or one span). Params: `trace_id` (required), `span_id`, "
-       "`limit`.",
+       "`limit`. A record has `event_name` when the logs table has the column EventName.",
        "GET", "/api/traces/logs", McpApiScope::Free, "traces"},
 
       // ---- Logs: the OpenTelemetry logs of the Observability page -----------------------------------

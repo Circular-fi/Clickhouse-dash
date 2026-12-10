@@ -7,6 +7,7 @@ This document describes these items:
 - The configuration.
 - The endpoint for schema detection.
 - The Logs explorer: the Logs view of `/observability` and its `/api/logs/*` routes.
+- The column `EventName`, which a table of an older exporter layout does not have.
 
 ## Configuration
 
@@ -76,13 +77,14 @@ Response for a table that exists (abridged):
   },
   "skip_indexes": [{"name": "idx_body", "type": "tokenbf_v1", "type_full": "tokenbf_v1(32768, 3, 0)", "expr": "Body", "granularity": 8}, "..."],
   "trace_id_index": {"name": "idx_trace_id", "type": "bloom_filter", "type_full": "bloom_filter(0.001)", "expr": "TraceId", "granularity": 1},
+  "event_name_index": null,
   "body_index": {"name": "idx_body", "type": "tokenbf_v1", "type_full": "tokenbf_v1(32768, 3, 0)", "expr": "Body",
                  "granularity": 8, "lowercase": false, "token_search": true, "substring_search": false},
   "body_search": {"configured": "token", "effective": "token", "index_backed": true},
   "columns": [{"name": "Timestamp", "type": "DateTime64(9)"}, {"name": "TimestampTime", "type": "DateTime", "default_kind": "DEFAULT"}, "..."],
   "features": {"search": true, "severity_filter": true, "body_search": true,
-               "trace_correlation": true, "trace_id_index": true, "traces_enabled": true,
-               "log_attributes": true, "resource_attributes": true},
+               "trace_correlation": true, "trace_id_index": true, "event_name": false, "event_name_index": false,
+               "traces_enabled": true, "log_attributes": true, "resource_attributes": true},
   "cache": {"hit": false, "age_ms": 0, "ttl_ms": 60000}
 }
 ```
@@ -96,6 +98,7 @@ Notes for query builders:
   - `json`: JSON subcolumns.
   - `string`, `other` or `missing`.
 - **Body index.** `lowercase: true` means that the index is on `lower(Body)` (`idx_lower_body` of the newer exporter). To use the index, search `lower(Body)` with a lower-cased token. `index_backed: false` means that the configured search mode works, but it scans. `tokenbf_v1` and `hasToken()` split on every non-alphanumeric byte (`_` and `.` included). `hasToken()` rejects a needle that contains a separator. Split the user input into tokens first, for example `analytics.events_buffer` gives `analytics`, `events` and `buffer`.
+- **EventName.** `features.event_name` is `true` when the table has the column `EventName`. The newer exporter layouts have it. `event_name_index` is the skip index on `EventName` (`idx_event_name`, `bloom_filter(0.01)`), or `null` when there is none. `features.event_name_index` says the same with a boolean. See "The column EventName" below.
 - **Trace correlation.** `trace_id_index` is the `TraceId` skip index (`bloom_filter(0.001)`, or `text(tokenizer = 'array')` on newer layouts). A lookup of "logs of this trace" must always add a time range around the trace.
 - **Time bounds.** The minimum and maximum of the partition key of the parts give the time bounds. They are exact to the second for `toDate(<time>)` partitions. Otherwise, they have day precision. They apply to the whole table. The service allowlist does not narrow them.
 
@@ -158,7 +161,7 @@ Response (abridged):
 }
 ```
 
-`timestamp_ns` is exact (text). `timestamp` is UTC. The route cuts a body that is longer than 64 KiB. It then sets `body_truncated: true` and gives the full `body_bytes`. The route answers in these cases:
+`timestamp_ns` is exact (text). `timestamp` is UTC. A log has `event_name` only when the table has the column `EventName`. A table without it gives logs with no `event_name` field. The route cuts a body that is longer than 64 KiB. It then sets `body_truncated: true` and gives the full `body_bytes`. The route answers in these cases:
 
 - Logs are disabled: `200 {"enabled": false, "error_code": "logs_disabled", "logs": []}`.
 - The table is missing: `200` with `table_exists: false` and `error_code: "logs_table_missing"`.
@@ -172,7 +175,7 @@ Response (abridged):
 The logs load after the trace renders. They never delay the trace. They do not load at all when `/api/version` reports `features.logs.enabled = false`.
 
 - **Header**: a `Logs` item with the count (`n+` when truncated) and the number of error logs. A click shows or hides the logs panel. The dashboard remembers the state.
-- **Logs panel**: every log of the trace in time order. Each log has the severity, the offset from the trace start (absolute time on hover), the service, the span and the body. The panel also has severity chips, a service picker and a text filter over the loaded logs. A click on a row opens its span (`?span=`). The Logs group of the inspector is open, and the log is marked. The arrow expands the full body, the log attributes and the resource attributes.
+- **Logs panel**: every log of the trace in time order. Each log has the severity, the offset from the trace start (absolute time on hover), the service, the span and the body. The panel also has severity chips, a service picker and a text filter over the loaded logs. A click on a row opens its span (`?span=`). The Logs group of the inspector is open, and the log is marked. The arrow expands the full body, the log attributes and the resource attributes. When a log has an event name, the details show it as `Event`. The text filter of the panel matches it.
 - **Waterfall**: each span row that has logs shows a log count badge. The color of the badge is the color of the most severe log. The timeline of the row shows a marker for each log. The badge or a marker lists the logs of the span under its row. The list uses the waterfall columns, with a diamond at the time of each log.
 - **Span inspector**: a `Logs (n)` group with the logs of the span.
 
@@ -188,6 +191,7 @@ When `logs.enabled = true`, the Observability page (`/observability`, see `docs/
   - Minimum level.
   - Body text.
   - Filters `key=value` and `key!=value`.
+  - `EventName=<name>` filters on the column `EventName`, when the table has it.
 
   `TraceId=<id>` in the filter box filters for one trace. Every setting is in the URL (`from`, `to`, `service`, `level`, `sev`, `q`, `attr`, `trace_id`, `tab`, `cols`, `denoise`). For this reason, the user can share a search, reload it and navigate it with Back / Forward.
 - **Fields**: the left sidebar. It is the component of the Traces **Attributes** panel (`app_facet_panel.js`). It has these parts:
@@ -197,12 +201,15 @@ When `logs.enabled = true`, the Observability page (`/observability`, see `docs/
   - Pins.
   - A folded rail of 32 px. The panel folds by default under 1100 px. On phones, the panel stacks above the histogram.
 
+  The column `EventName` is a field of the Record scope when the table has it. A table without the column has no such field.
+
   A checked value adds a `key=value` filter (`LogAttributes.<key>=...`, the column, or the service picker for `ServiceName`). The exclude button adds `key!=value`. Several checked values of one key match any of them. The panel shows the active filters (from the chips, the Filter box or the URL). The dashboard keeps the pins and the fold state in `localStorage`.
 - **Volume histogram**: records over time, stacked by severity class (error, warn, info, debug). The total is the sum of the buckets. The buckets align on the local midnight of the browser. Drag over the chart to zoom the time range. The legend toggles the severity classes.
-- **Results**: a virtualized table, newest first (time, level, service, body). The user can add host, TraceId, SpanId, scope and any attribute from **Columns**. When the user scrolls, the table loads older pages through keyset cursors. The status line beside the tabs describes the tab that is shown (the listed records on Results, the mined sample on Patterns). The service colors match the colors of the Traces view. Both views use the same session assignment.
+- **Results**: a virtualized table, newest first (time, level, service, body). The user can add host, TraceId, SpanId, scope, EventName and any attribute from **Columns**. The EventName column is in the list only when the table has it. The URL value `cols=event` selects it. A host without the column drops it. When the user scrolls, the table loads older pages through keyset cursors. The status line beside the tabs describes the tab that is shown (the listed records on Results, the mined sample on Patterns). The service colors match the colors of the Traces view. Both views use the same session assignment.
 - **Record panel**: click a row, or use the arrow keys, to see every field and attribute.
   - Below 1600 px, the Fields panel folds to its rail while the record panel is open. The table drops its columns of lowest priority before the Body column shrinks under 320 px. The order is: attributes, scope, span, trace, host, then service.
   - Each value has the actions *filter*, *exclude*, *search only this* and *copy*.
+  - The Record group shows `EventName` when the table has the column and the record has an event name.
   - **Open trace** opens `/observability/traces/<TraceId>?span=<SpanId>` (the own page of the trace).
   - **Surrounding context** lists the records around the record. The user can select anything, the same service, the same host (`ResourceAttributes['host.name']`) or the same trace, within ±1 min to ±1 h.
 - **Patterns**: templates that the dashboard mines from a sample of the search. Each pattern shows its count, its share beside its own bar, its trend and a sample record. The status line reads "21 patterns in a sample of 9,472 of 6,544,139 logs · counts extrapolated ×691 from the sample". **Denoise** hides the patterns above 10 % of the sample. A click on a pattern searches its constant words.
@@ -221,7 +228,7 @@ All routes take `host_id` (optional with one host). The backend registers them o
 | `severity_min` | `SeverityNumber >= n` (0-24). |
 | `severity` (repeated) | Classes `error` (>= 17), `warn` (13-16), `info` (9-12), `debug` (<= 8). |
 | `q` | Body search, see below. |
-| `attr` (repeated) | `key=value` or `key!=value`. A bare key matches `LogAttributes` or `ResourceAttributes`. `LogAttributes.<key>`, `ResourceAttributes.<key>`, `ScopeAttributes.<key>` pick one map. `ServiceName`, `SeverityText`, `TraceId`, `SpanId`, `ScopeName`, `ScopeVersion` compare the column. Several `key=value` of one key match any of the values. Every `key!=value` excludes its value. |
+| `attr` (repeated) | `key=value` or `key!=value`. A bare key matches `LogAttributes` or `ResourceAttributes`. `LogAttributes.<key>`, `ResourceAttributes.<key>`, `ScopeAttributes.<key>` pick one map. `ServiceName`, `SeverityText`, `TraceId`, `SpanId`, `ScopeName`, `ScopeVersion`, `EventName` compare the column. A table without the column `EventName` refuses the key `EventName` (`400 invalid_logs_filter`). Several `key=value` of one key match any of the values. Every `key!=value` excludes its value. |
 | `trace_id`, `span_id` | Hexadecimal ids. |
 
 Every query filters the columns of the primary key first (`ServiceName`, and `TimestampTime` on the older exporter layout, plus the exact `Timestamp` bound). The query runs with `max_execution_time = 30` and `max_rows_to_read = 1000000000` (`read_overflow_mode = 'throw'`). A query that exceeds that guard answers `422 logs_scan_limit`. A timeout answers `504 logs_timeout`. These codes come from the code that ClickHouse sends, the same as every error of ChDash ([operations.md](operations.md#errors)). The schema queries of the table have the bounds of the pages (`generated_queries`).
@@ -245,7 +252,7 @@ Records, newest first. `limit` (default and maximum `logs.search_limit`), `curso
   - It answers with a `next_cursor` that resumes below the last scanned window (`budget_exhausted: true`). The first window can use the 30 seconds of a query. Each next window gets `max_execution_time` = the time that remains of the 12 s (at least 1 s).
   - So, a search never runs past its budget by more than a second. A window that runs out of time ends the search with the rows that the earlier windows gave (`budget_exhausted: true`). It is an error only when there is no row yet.
 
-Response: `rows`, `row_count`, `next_cursor`, `exhausted`, `truncated`, `windows`, `text_search: {active, mode, index_backed}` and `timing_ms`. Each row has these fields: `id`, `ts_ns`, `ts_ms`, `service`, `severity_text`, `severity_number`, `trace_id`, `span_id`, `trace_flags`, `scope_name`, `scope_version`, `log_attributes`, `resource_attributes`, `scope_attributes` and `body`. `body` has the first 16384 characters. Beyond that limit, `body_truncated` / `body_length` apply.
+Response: `rows`, `row_count`, `next_cursor`, `exhausted`, `truncated`, `windows`, `text_search: {active, mode, index_backed}` and `timing_ms`. Each row has these fields: `id`, `ts_ns`, `ts_ms`, `service`, `severity_text`, `severity_number`, `trace_id`, `span_id`, `trace_flags`, `scope_name`, `scope_version`, `event_name` (only when the table has the column `EventName`), `log_attributes`, `resource_attributes`, `scope_attributes` and `body`. `body` has the first 16384 characters. Beyond that limit, `body_truncated` / `body_length` apply.
 
 ```sql
 SELECT ... FROM otel.otel_logs
@@ -264,7 +271,7 @@ Record counts for each bucket and severity class, for the same filters. `buckets
 
 ### `GET /api/logs/context`
 
-Records around one record. The route ignores the search filters. The parameters are:
+Records around one record. The route ignores the search filters. A row has `event_name` when the table has the column `EventName`. The parameters are:
 
 - `ts_ns` and `tie` (the two halves of the `id` of a row).
 - `preset` = `anything` | `service` (`service=`) | `host` (`host=`, matched on `ResourceAttributes['host.name']`) | `trace` (`trace_id=`).
@@ -308,7 +315,7 @@ These routes serve the Fields panel. They use the same caps as the Traces attrib
 
 `estimated: true` means that a cap stopped the scan.
 
-`/api/logs/facets` reads the key subcolumns of the maps and the record columns in one pass. It returns `keys: [[scope, key, count], ...]`, most frequent first, and `sampled_records`. The scopes are `log`, `resource` and `scope` for `Map` attribute columns, and `column` for `ServiceName`, `SeverityText`, `ScopeName` and `ScopeVersion`.
+`/api/logs/facets` reads the key subcolumns of the maps and the record columns in one pass. It returns `keys: [[scope, key, count], ...]`, most frequent first, and `sampled_records`. The scopes are `log`, `resource` and `scope` for `Map` attribute columns, and `column` for `ServiceName`, `SeverityText`, `ScopeName`, `ScopeVersion` and `EventName`. The route lists `EventName` only when the table has the column and a sampled record has an event name.
 
 ```sql
 SELECT toString(sampled), toString(t.1), toString(t.2), toString(t.3) FROM (
@@ -323,11 +330,34 @@ SETTINGS max_execution_time = 5, timeout_overflow_mode = 'break',
          max_rows_to_read = 50000000, read_overflow_mode = 'break'
 ```
 
-`/api/logs/facet_values?scope=log|resource|scope|column&key=...&limit=...` (limit 1-500, default 10) counts the values of one field (`values: [[value, count], ...]`, `records_with_key`, `distinct_values`, `has_more`). The route omits the own filters of the field. These are the `service` filter for `ServiceName`, and the `attr` filters on the column, on `<Map>.<key>` or on the bare key. In this way, the other values of the field stay listed. A column facet must name one of the four columns (`400 invalid_logs_facet`). A JSON attribute column answers `400 logs_facet_unsupported`.
+`/api/logs/facet_values?scope=log|resource|scope|column&key=...&limit=...` (limit 1-500, default 10) counts the values of one field (`values: [[value, count], ...]`, `records_with_key`, `distinct_values`, `has_more`). The route omits the own filters of the field. These are the `service` filter for `ServiceName`, and the `attr` filters on the column, on `<Map>.<key>` or on the bare key. In this way, the other values of the field stay listed. A column facet must name one of the five columns (`400 invalid_logs_facet`). The column `EventName` on a table without it answers `400 logs_facet_unsupported`. A JSON attribute column answers `400 logs_facet_unsupported`.
 
 ### `GET /api/logs/services`
 
 Service names with record counts in the range, for the service picker. The route applies the allowlist and ignores the other filters.
+
+## The column EventName
+
+The newer exporter layouts write the column `EventName String CODEC(ZSTD(3))` and the skip index `idx_event_name EventName TYPE bloom_filter(0.01) GRANULARITY 1`. The exporter writes the column only when the table has it. An older table does not have it. ChDash works with both table shapes.
+
+ChDash reads `system.columns` once for each host and table, the same as for the other optional columns. It keeps the answer for 60 seconds (`kSchemaCacheTtl`). A change of the table shows after that time. ChDash adds no configuration key for this.
+
+| Item | Table with `EventName` | Table without `EventName` |
+| --- | --- | --- |
+| Rows of search and context | Each row has `event_name`. The value is an empty text for a record without an event. | The statement does not read the column. A row has no `event_name` field. |
+| Logs of a trace | Each log has `event_name`. | A log has no `event_name` field. |
+| Filter `attr=EventName=<name>` | An exact match on the column: `EventName = {pN:String}`. The skip index serves it. The time range always applies. `EventName!=<name>` excludes the name. | `400 invalid_logs_filter`. The message names the key and the reason. The key is not an attribute. |
+| Fields panel and facets | `EventName` is a field of the Record scope. | There is no such field. `facet_values` answers `400 logs_facet_unsupported`. |
+| Logs view | The Columns picker offers `EventName`. The record panel shows it. | The picker does not offer it. A URL with `cols=event` shows no column. |
+| `/api/logs/meta` | `features.event_name` is `true`. | `features.event_name` is `false`, and `event_name_index` is `null`. |
+
+The patterns do not list fields. They take the same `EventName` filter as the search, the histogram and the services.
+
+### MCP
+
+The tools `logs_search`, `logs_histogram`, `logs_context`, `logs_patterns`, `logs_services`, `logs_facets`, `logs_facet_values` and `traces_logs` call the routes above. Their answers follow the same rules. Call `logs_meta` first. Its `features.event_name` tells whether the table has the column.
+
+The simple tool `search_logs` has the optional argument `event_name`. It matches the column exactly. The records then have `event_name` in their `untrusted` object. If the table has no `EventName` column, the tool answers `invalid_argument` and runs no query on the logs table. See docs/mcp.md.
 
 ## Test fixture
 
@@ -341,4 +371,8 @@ The test stack creates `otel.otel_logs` with the exporter DDL (`tests/clickhouse
 - `LogAttributes`: `code.function`, `code.lineno`, `log.origin`, `http.route` / `http.request.method` / `http.response.status_code` for HTTP spans, and `exception.type` / `exception.message` / `exception.stacktrace` on ERROR records.
 - `ResourceAttributes`: `service.name`, `service.version` (stable for each service), `host.name` (`<service>-0..2`), `deployment.environment.name`.
 
-On the local volume with 2 billion spans, this is about 17 million records. The fixture inserts them in about 25 s. The load is idempotent. The fixture keeps a complete earlier load (marked in the table comment). It rebuilds an interrupted load. `OTEL_FIXTURE_SIGNALS_FORCE=1` rebuilds logs and metrics, but it does not change the traces.
+On the local volume with 2 billion spans, this is about 17 million records. The fixture inserts them in about 25 s.
+
+The load is idempotent. The fixture keeps a complete earlier load (marked in the table comment). It rebuilds an interrupted load. `OTEL_FIXTURE_SIGNALS_FORCE=1` rebuilds logs and metrics, but it does not change the traces.
+
+The table `otel_alt.logs_event` has the newer layout, with the column `EventName` and the index `idx_event_name`. It holds six fixed rows of 2026-09-12 (10:00:00 UTC, one row every 10 seconds). The host `events` of `tests/config/otel-hosts.hcl` reads it. Every other host reads a table without `EventName`. So one test run covers both table shapes.

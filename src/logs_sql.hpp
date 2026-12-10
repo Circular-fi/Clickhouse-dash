@@ -65,6 +65,7 @@ bool parse_u64(const std::string& text, uint64_t* out);
 std::string keyset_predicate(const std::string& tie_expr, const Cursor& cursor, bool older);
 
 // The columns of a row, in the order that the reader of a row expects.
+// EventName is the last one, and only when the table has it (LogsSchema::event_name).
 std::string row_columns(const LogsSchema& schema);
 
 // ---- the routes ----
@@ -109,7 +110,7 @@ SqlStatement services_statement(const LogsSchema& schema, const std::string& tab
 // The scopes are "log", "resource" and "scope". They are the LogAttributes, ResourceAttributes and ScopeAttributes maps (Map columns only).
 // The scope "column" is for the record columns below. A key=value filter compares them, except the unique TraceId and SpanId.
 
-extern const char* const kFacetColumns[4];
+extern const char* const kFacetColumns[5];
 bool facet_column_known(const std::string& name);
 bool facet_column_present(const LogsSchema& schema, const std::string& name);
 const char* facet_map_column(const std::string& scope);

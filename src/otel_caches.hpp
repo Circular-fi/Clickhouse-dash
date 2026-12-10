@@ -42,6 +42,8 @@ struct LogsSchema {
   bool trace_flags = false;
   bool scope_name = false;
   bool scope_version = false;
+  // EventName comes with the newer exporter layouts. An older table has no such column (docs/logs.md).
+  bool event_name = false;
   bool log_attributes = false;
   bool resource_attributes = false;
   bool scope_attributes = false;

@@ -257,3 +257,59 @@ CREATE TABLE IF NOT EXISTS otel_alt.logs_copy AS otel.otel_logs;
 CREATE TABLE IF NOT EXISTS otel_alt.metrics_gauge AS otel.otel_metrics_gauge;
 CREATE TABLE IF NOT EXISTS otel_alt.metrics_sum AS otel.otel_metrics_sum;
 CREATE TABLE IF NOT EXISTS otel_alt.metrics_histogram AS otel.otel_metrics_histogram;
+
+-- The newer exporter layouts add the column EventName and its skip index (otelcol-contrib 0.166). The table below has it: the host "events"
+-- of tests/config/otel-hosts.hcl reads it, and every other host reads a table without it (the older layout above). The rows are fixed (the day
+-- 2026-09-12) and an INSERT runs only into an empty table, so that a second run of this file does not add them again.
+CREATE TABLE IF NOT EXISTS otel_alt.logs_event
+(
+    `Timestamp` DateTime64(9) CODEC(Delta(8), ZSTD(1)),
+    `TimestampTime` DateTime DEFAULT toDateTime(Timestamp),
+    `TraceId` String CODEC(ZSTD(1)),
+    `SpanId` String CODEC(ZSTD(1)),
+    `TraceFlags` UInt8,
+    `SeverityText` LowCardinality(String) CODEC(ZSTD(1)),
+    `SeverityNumber` UInt8,
+    `ServiceName` LowCardinality(String) CODEC(ZSTD(1)),
+    `Body` String CODEC(ZSTD(1)),
+    `ResourceSchemaUrl` LowCardinality(String) CODEC(ZSTD(1)),
+    `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    `ScopeSchemaUrl` LowCardinality(String) CODEC(ZSTD(1)),
+    `ScopeName` String CODEC(ZSTD(1)),
+    `ScopeVersion` LowCardinality(String) CODEC(ZSTD(1)),
+    `ScopeAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    `LogAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
+    `EventName` String CODEC(ZSTD(3)),
+    INDEX idx_trace_id TraceId TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX idx_res_attr_key mapKeys(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_res_attr_value mapValues(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_scope_attr_key mapKeys(ScopeAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_scope_attr_value mapValues(ScopeAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_log_attr_key mapKeys(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_log_attr_value mapValues(LogAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_body Body TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 8,
+    INDEX idx_event_name EventName TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY toDate(TimestampTime)
+PRIMARY KEY (ServiceName, TimestampTime)
+ORDER BY (ServiceName, TimestampTime, Timestamp)
+SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
+
+INSERT INTO otel_alt.logs_event (Timestamp, TraceId, SpanId, TraceFlags, SeverityText, SeverityNumber, ServiceName, Body, ScopeName, ScopeVersion, LogAttributes, ResourceAttributes, EventName)
+SELECT toDateTime64('2026-09-12 10:00:00', 9, 'UTC') + toIntervalSecond(n * 10), tid, sid, 1, sev_text, sev_number, 'event_svc', body, 'event_scope', '1.0', map('k', toString(n)), map('host.name', 'event-host-0'), event
+FROM
+(
+    SELECT * FROM VALUES
+    (
+        'n UInt8, tid String, sid String, sev_text String, sev_number UInt8, body String, event String',
+        (0, '00000000000000000000000000000e01', '00000000000e0001', 'INFO', 9, 'device 1 connected', 'device.connect'),
+        (1, '00000000000000000000000000000e01', '00000000000e0001', 'INFO', 9, 'device 2 connected', 'device.connect'),
+        (2, '00000000000000000000000000000e01', '00000000000e0002', 'WARN', 13, 'device 1 disconnected', 'device.disconnect'),
+        (3, '00000000000000000000000000000e01', '00000000000e0002', 'INFO', 9, 'plain record one', ''),
+        (4, '', '', 'ERROR', 17, 'plain record two', ''),
+        (5, '', '', 'DEBUG', 5, 'plain record three', '')
+    )
+)
+WHERE (SELECT count() FROM otel_alt.logs_event) = 0;
+

@@ -179,6 +179,8 @@ def test_trace_logs_equal_a_direct_clickhouse_read_of_a_recent_trace():
         assert json.loads(got["resource_attributes"]) == want["ResourceAttributes"]
         assert got["timestamp"].startswith(("2026-", "2025-", "2027-")) and len(got["timestamp"]) == 29, got["timestamp"]
         assert "body_truncated" not in got
+        # The logs table of the fixture has no column EventName (the older exporter layout): a log has no such field.
+        assert "event_name" not in got
 
     # Every error log of the fixture carries the span's status message.
     assert any(r["severity_text"] == "ERROR" for r in body["logs"])

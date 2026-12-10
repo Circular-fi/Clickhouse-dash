@@ -244,7 +244,7 @@ function searchText(record) {
   if (!record.search) {
     const span = record.span;
     record.search = [
-      record.body, record.severity_text, record.service_name, record.span_id, record.scope_name,
+      record.body, record.severity_text, record.service_name, record.span_id, record.scope_name, record.event_name || "",
       span?.span_name || "", record.log_attributes,
     ].join("\u001f").toLowerCase();
   }

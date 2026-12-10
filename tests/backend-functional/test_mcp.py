@@ -2987,6 +2987,8 @@ def test_observability_tools_refuse_what_they_should():
     fail_tool(MCP_URL, OTEL, "search_traces", {"since_minutes": 0}, "invalid_argument")
     fail_tool(MCP_URL, OTEL, "search_traces", {"since_minutes": 100001}, "invalid_argument")  # above the lookback of the config
     fail_tool(MCP_URL, OTEL, "search_logs", {"severity": "loud"}, "invalid_argument")
+    # The logs table of the fixture has no column EventName (the older exporter layout): a clear refusal, not a failed query.
+    fail_tool(MCP_URL, OTEL, "search_logs", {"event_name": "device.connect"}, "invalid_argument")
     fail_tool(MCP_URL, OTEL, "query_metric", {"metric": "no.such.metric." + uuid.uuid4().hex}, "metric_not_found")
     fail_tool(MCP_URL, OTEL, "query_metric", {"metric": "x", "kind": "gauge", "aggregation": "count"}, "invalid_argument")
     # The tools of Observability read the otel tables with the system user, as the pages do: the data of the key does not

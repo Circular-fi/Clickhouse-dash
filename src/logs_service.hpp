@@ -49,7 +49,7 @@ constexpr int64_t kSubstringMaxRangeMs = 6LL * 60 * 60 * 1000;
 struct LogRow {
   int64_t ts_ns = 0;
   uint64_t tie = 0;
-  std::string service, severity_text, body, trace_id, span_id, scope_name, scope_version;
+  std::string service, severity_text, body, trace_id, span_id, scope_name, scope_version, event_name;
   std::string log_attrs, resource_attrs, scope_attrs;  // JSON objects
   int severity_number = 0;
   int64_t body_length = 0;
@@ -76,6 +76,7 @@ struct SearchAnswer {
   int64_t start_ms = 0, end_ms = 0;
   size_t limit = 0;
   std::vector<LogRow> rows;
+  bool event_name = false;  // the table has EventName: each row says its own
   std::string next_cursor;  // "" when the range is exhausted
   bool exhausted = false;
   bool budget_exhausted = false;
@@ -108,6 +109,7 @@ struct ContextAnswer {
   bool has_anchor = false;
   std::string anchor_id;
   bool anchor_found = false;
+  bool event_name = false;   // the table has EventName: each row says its own
   std::vector<LogRow> rows;  // newer first, then the anchor, then older
   size_t before_count = 0, after_count = 0;
   bool more_before = false, more_after = false;

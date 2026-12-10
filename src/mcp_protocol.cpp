@@ -536,7 +536,9 @@ const char* mcp_tool_input_schema(std::string_view tool) {
   static const std::string search_logs = std::string("{\"type\":\"object\",\"properties\":{") + host + "," + service + "," + since + "," + limit +
       ",\"severity\":{\"type\":\"string\",\"enum\":[\"trace\",\"debug\",\"info\",\"warn\",\"error\"],\"description\":\"The lowest level to return.\"}"
       ",\"contains\":{\"type\":\"string\",\"description\":\"A text in the message, not case sensitive.\"}"
-      ",\"trace_id\":{\"type\":\"string\",\"description\":\"Only the records of this trace.\"}},\"additionalProperties\":false}";
+      ",\"trace_id\":{\"type\":\"string\",\"description\":\"Only the records of this trace.\"}"
+      ",\"event_name\":{\"type\":\"string\",\"description\":\"Only the records with this exact EventName. The logs table needs the column EventName. The records then carry event_name.\"}},"
+      "\"additionalProperties\":false}";
   static const std::string list_metrics = std::string("{\"type\":\"object\",\"properties\":{") + host + "," + service + "," + since +
       ",\"filter\":{\"type\":\"string\",\"description\":\"Glob on the metric name; * matches any text.\"}},\"additionalProperties\":false}";
   static const std::string query_metric = std::string("{\"type\":\"object\",\"properties\":{") + host + "," + service + "," + since +

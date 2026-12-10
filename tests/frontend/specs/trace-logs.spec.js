@@ -199,7 +199,8 @@ const TRACE = nestedTrace('b1b2c3d4e5f60718293a4b5c6d7e8f91');
 const sid = (n) => n.toString(16).padStart(16, '0');
 const SEV_NUMBER = { TRACE: 1, DEBUG: 5, INFO: 9, WARN: 13, ERROR: 17, FATAL: 21 };
 
-function logRecord({ span = '', at, sev = 'INFO', body = 'hello', service = 'frontend', attrs = {} }) {
+// `event` is the column EventName. The route sends it only for a logs table that has the column (docs/logs.md), so a record without `event` has no such field.
+function logRecord({ span = '', at, sev = 'INFO', body = 'hello', service = 'frontend', attrs = {}, event }) {
   const ns = MOCK_TRACE_START_NS + BigInt(Math.round(at * 1000)) * 1000n;
   const seconds = ns / 1_000_000_000n;
   const iso = new Date(Number(seconds) * 1000).toISOString().slice(0, 19).replace('T', ' ');
@@ -214,6 +215,7 @@ function logRecord({ span = '', at, sev = 'INFO', body = 'hello', service = 'fro
     log_attributes: JSON.stringify(attrs),
     resource_attributes: JSON.stringify({ 'service.name': service }),
     scope_name: service,
+    ...(event === undefined ? {} : { event_name: event }),
   };
 }
 
@@ -450,4 +452,33 @@ test('mocked: logs keep the waterfall usable: collapsing a branch removes its lo
   }, sid(6));
   expect(order[0]).toContain('traceSpanInspectorRow');
   expect(order[1]).toContain('traceSpanLogsRow');
+});
+
+test('mocked: a log shows its EventName when the table has the column, and the text filter finds it', async ({ page }) => {
+  await routeLogs(page, (route) => json(route, logsAnswer([
+    logRecord({ span: sid(1), at: 5, body: 'device connected', event: 'device.connect' }),
+    logRecord({ span: sid(1), at: 6, body: 'plain record', event: '' }),
+  ])));
+  await openMocked(page);
+  await headerToggle(page).click();
+  await expect(panelRows(page)).toHaveCount(2);
+  await panelRows(page).filter({ hasText: 'device connected' }).locator('.traceLog__toggle').click();
+  await expect(panelRows(page).filter({ hasText: 'device connected' }).locator('.traceLog__meta')).toContainText('Event: device.connect');
+  // An empty event is not shown.
+  await panelRows(page).filter({ hasText: 'plain record' }).locator('.traceLog__toggle').click();
+  await expect(panelRows(page).filter({ hasText: 'plain record' }).locator('.traceLog__meta')).not.toContainText('Event:');
+  // The filter over the loaded logs reads the event name.
+  await page.locator('#traceLogsFilter').fill('device.connect');
+  await expect(panelRows(page)).toHaveCount(1);
+  await expect(panelRows(page).first()).toContainText('device connected');
+});
+
+test('mocked: a log of a table without EventName has no Event item', async ({ page }) => {
+  await routeLogs(page, (route) => json(route, logsAnswer([logRecord({ span: sid(1), at: 5, body: 'old table record' })])));
+  await openMocked(page);
+  await headerToggle(page).click();
+  await expect(panelRows(page)).toHaveCount(1);
+  await panelRows(page).first().locator('.traceLog__toggle').click();
+  await expect(panelRows(page).first().locator('.traceLog__meta')).toContainText('Service:');
+  await expect(panelRows(page).first().locator('.traceLog__meta')).not.toContainText('Event:');
 });

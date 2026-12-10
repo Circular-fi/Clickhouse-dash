@@ -380,7 +380,7 @@ void test_the_filters_of_a_field_leave_out_the_field_itself() {
   const std::string long_key(513, 'k');
   CHECK(!parse_facet_values(request({{"scope", "log"}, {"key", long_key.c_str()}}), &out, &error));
   CHECK(!parse_facet_values(request({{"scope", "column"}, {"key", "Body"}}), &out, &error));
-  CHECK_EQ(error.message, std::string("column must be ServiceName, SeverityText, ScopeName or ScopeVersion."));
+  CHECK_EQ(error.message, std::string("column must be ServiceName, SeverityText, ScopeName, ScopeVersion or EventName."));
 }
 
 void test_a_request_that_the_schema_or_the_limits_refuse() {
@@ -461,6 +461,11 @@ void test_the_schema_of_the_table() {
   CHECK(schema.log_attributes && schema.log_attributes_map);
   CHECK(schema.resource_attributes && !schema.resource_attributes_map);
   CHECK(!schema.scope_attributes && !schema.scope_attributes_map);
+  // EventName comes with the newer exporter layouts. The schema says whether the table has it.
+  CHECK(!schema.event_name);
+  columns["EventName"] = "String";
+  CHECK(schema_from_columns(columns).event_name);
+  columns.erase("EventName");
   columns.erase("Body");
   CHECK(!schema_from_columns(columns).exists);
   CHECK(!schema_from_columns({}).exists);
@@ -711,7 +716,7 @@ void test_the_other_statements_are_unchanged() {
   CHECK_EQ(window.start_ms, int64_t{60000});
   CHECK_EQ(window.end_ms, int64_t{120000});
   CHECK_EQ(facet_window(query_of({{"start_ms", "60000"}, {"end_ms", "120001"}})).end_ms, int64_t{180000});
-  CHECK(facet_column_known("ScopeVersion") && !facet_column_known("Body"));
+  CHECK(facet_column_known("ScopeVersion") && facet_column_known("EventName") && !facet_column_known("Body"));
   LogsSchema thin = fixture_schema();
   thin.scope_name = false;
   CHECK(!facet_column_present(thin, "ScopeName") && facet_column_present(thin, "ServiceName"));
@@ -1517,6 +1522,149 @@ void test_the_values_of_a_field() {
   CHECK(service_over(grouped, grouped_caches).facet_values(context, logs_host(), "local", values_in).value->value->estimated);
 }
 
+// The table of a newer exporter layout has the column EventName. An older table has not. Both shapes work.
+LogsSchema event_schema() {
+  LogsSchema schema = fixture_schema();
+  schema.event_name = true;
+  return schema;
+}
+
+const Rows kColumnsWithEventName = [] {
+  Rows rows = kColumns;
+  rows.push_back({"EventName", "String"});
+  return rows;
+}();
+
+// The columns of a row of a table with EventName: the columns of log_row, then the event name.
+Row event_row(int64_t ts_ns, uint64_t tie, const std::string& body, const std::string& event) {
+  Row row = log_row(ts_ns, tie, body);
+  row.push_back(event);
+  return row;
+}
+
+void test_event_name_is_selected_filtered_and_faceted_when_the_table_has_it() {
+  const LogsSchema schema = event_schema();
+  // The row ends with the column EventName. A table without it has the same statement as before.
+  CHECK(row_columns(schema).size() > row_columns(fixture_schema()).size());
+  CHECK(row_columns(schema).rfind(", toString(EventName)") == row_columns(schema).size() - std::string(", toString(EventName)").size());
+  CHECK(row_columns(fixture_schema()).find("EventName") == std::string::npos);
+
+  // The filter is an exact match on the column. The value is a query parameter. The time range always applies.
+  const auto statement_of = [&](std::vector<std::pair<std::string, std::string>> extra) {
+    LogsQuery q;
+    ApiError error;
+    CHECK(build_filters(otel_settings(), schema, parse_filter_input(ranged(kStart5m, std::move(extra))), 0, true, &q, &error));
+    return inlined(search_statement(schema, kTable, q, q.start_ms * 1000000, q.end_ms * 1000000 + 999999, std::nullopt, 20, kMaxExecutionSeconds));
+  };
+  const std::string included = statement_of({{"attr", "EventName=device.connect"}});
+  CHECK(included.find("AND `EventName` = 'device.connect'") != std::string::npos);
+  CHECK(included.find("LogAttributes['EventName']") == std::string::npos);
+  CHECK(included.find("TimestampTime >= toDateTime(") != std::string::npos && included.find("Timestamp >= fromUnixTimestamp64Nano") != std::string::npos);
+  CHECK(statement_of({{"attr", "EventName!=device.connect"}}).find("AND NOT `EventName` = 'device.connect'") != std::string::npos);
+  const std::string any = statement_of({{"attr", "EventName=a"}, {"attr", "EventName=b"}});
+  CHECK(any.find("(`EventName` = 'a' OR `EventName` = 'b')") != std::string::npos);
+  // A quote in the value stays a plain character.
+  CHECK(statement_of({{"attr", "EventName=it's"}}).find("`EventName` = 'it\\'s'") != std::string::npos);
+
+  // The facet lists the column, and the values of the field come from the column.
+  CHECK(facet_column_present(schema, "EventName") && !facet_column_present(fixture_schema(), "EventName"));
+  const std::vector<std::string> columns = {"ServiceName", "EventName"};
+  LogsQuery q = query_from(ranged(kStart15m));
+  const std::string keys = inlined(facet_keys_statement(schema, kTable, q, facet_window(q), {}, columns));
+  CHECK(keys.find("`EventName` AS c1") != std::string::npos && keys.find("tuple('column', 'EventName', n1)") != std::string::npos);
+  FacetValuesRequest values_in;
+  ApiError error;
+  CHECK(parse_facet_values(ranged(kStart15m, {{"scope", "column"}, {"key", "EventName"}, {"attr", "EventName=x"}, {"attr", "ServiceName=s"}}), &values_in, &error));
+  // The filters on the field itself leave the request, so the other values stay listed.
+  CHECK_EQ(join(values_in.filter.attrs), "ServiceName=s");
+  CHECK(build_filters(otel_settings(), schema, values_in.filter, 0, true, &q, &error));
+  const std::string values = inlined(facet_values_statement(schema, kTable, q, facet_window(q), "column", "EventName", 10));
+  CHECK(values.find("SELECT toString(`EventName`) AS v FROM `otel`.`otel_logs`") != std::string::npos);
+  CHECK(values.find("TimestampTime >= toDateTime(") != std::string::npos);
+}
+
+void test_event_name_is_refused_when_the_table_has_no_such_column() {
+  // The filter names the key and the reason. The status is 400. It is not an attribute filter on a key that is called EventName.
+  const ApiError error = filter_error({{"attr", "EventName=device.connect"}});
+  CHECK_EQ(error.status, 400);
+  CHECK_EQ(error.code, std::string("invalid_logs_filter"));
+  CHECK_EQ(error.message, std::string("Column EventName is not in the logs table (an older exporter table layout has no EventName)."));
+  CHECK_EQ(filter_error({{"attr", "EventName!=device.connect"}}).status, 400);
+  // The field is not a facet, and the values of the field are refused with a 400, not a failed query.
+  FakeDb db;
+  TestCaches caches;
+  with_table(db);
+  RequestContext context;
+  const auto service = service_over(db, caches);
+  FacetValuesRequest values_in;
+  ApiError parse_error;
+  CHECK(parse_facet_values(ranged(kStart15m, {{"scope", "column"}, {"key", "EventName"}}), &values_in, &parse_error));
+  const auto refused = service.facet_values(context, logs_host(), "local", values_in);
+  CHECK_EQ(refused.error.status, 400);
+  CHECK_EQ(refused.error.code, std::string("logs_facet_unsupported"));
+  CHECK_EQ(refused.error.message, std::string("Column EventName is not in the logs table."));
+  CHECK_EQ(db.count("SELECT toString(v)"), size_t(0));
+  // The keys read only the columns that the table has.
+  db.on("LEFT ARRAY JOIN arrayConcat", {{"10", "column", "ServiceName", "10"}});
+  CHECK(service.facets(context, logs_host(), "local", parse_facets(ranged(kStart15m))));
+  const std::string& keys_sql = db.sqls.back();
+  CHECK(keys_sql.find("EventName") == std::string::npos);
+  CHECK(!service.facets(context, logs_host(), "local", parse_facets(ranged(kStart15m, {{"attr", "EventName=x"}}))));
+}
+
+void test_the_rows_carry_event_name_only_when_the_table_has_it() {
+  RequestContext context;
+  // With the column: the statement selects it, the row has it, and the JSON of a search and of a context has it.
+  FakeDb with;
+  TestCaches with_caches;
+  with.on("FROM system.columns WHERE database", kColumnsWithEventName);
+  with.on("FROM system.data_skipping_indices WHERE database", {{"tokenbf_v1", "Body"}, {"bloom_filter", "EventName"}});
+  with.on("FROM `otel`.`otel_logs`", {event_row(1789867000000000100LL, 5, "connected", "device.connect"), event_row(1789867000000000050LL, 6, "plain", "")});
+  const auto found = service_over(with, with_caches).search(context, logs_host(), "local", parse_search(ranged(kStart5m, {{"attr", "EventName=device.connect"}})));
+  CHECK(found);
+  CHECK(found.value->event_name);
+  CHECK_EQ(found.value->rows[0].event_name, std::string("device.connect"));
+  CHECK(with.sqls.back().find("toString(EventName)") != std::string::npos);
+  CHECK(with.sqls.back().find("`EventName` = {") != std::string::npos);
+  const rapidjson::Document doc = parse(search_json(*found.value));
+  CHECK_EQ(std::string(doc["rows"][0]["event_name"].GetString()), std::string("device.connect"));
+  CHECK_EQ(std::string(doc["rows"][1]["event_name"].GetString()), std::string(""));
+  FakeDb with_context;
+  TestCaches with_context_caches;
+  with_context.on("FROM system.columns WHERE database", kColumnsWithEventName);
+  with_context.on("FROM system.data_skipping_indices WHERE database", {{"tokenbf_v1", "Body"}});
+  with_context.on("ORDER BY Timestamp DESC", {event_row(1789867000000000090LL, 1, "o1", "device.connect")});
+  with_context.on("ORDER BY Timestamp ASC", {event_row(1789867000000000100LL, 9, "anchor", "device.disconnect")});
+  const auto around = service_over(with_context, with_context_caches)
+                          .context(context, logs_host(), "local", parse_context(request({{"ts_ns", "1789867000000000100"}, {"tie", "9"}, {"window_ms", "1000"}})));
+  CHECK(around && around.value->event_name);
+  const rapidjson::Document around_doc = parse(context_json(*around.value));
+  CHECK_EQ(std::string(around_doc["rows"][0]["event_name"].GetString()), std::string("device.disconnect"));
+  CHECK_EQ(std::string(around_doc["rows"][1]["event_name"].GetString()), std::string("device.connect"));
+  // The facet of the field reads the column.
+  with.on("LEFT ARRAY JOIN arrayConcat", {{"10", "column", "EventName", "7"}});
+  const auto facets = service_over(with, with_caches).facets(context, logs_host(), "local", parse_facets(ranged(kStart15m)));
+  CHECK(facets);
+  CHECK(with.sqls.back().find("`EventName` AS") != std::string::npos);
+  CHECK(std::find(facets.value->columns.begin(), facets.value->columns.end(), "EventName") != facets.value->columns.end());
+
+  // Without the column: the statement does not name it, the rows are the same as before, and the JSON has no such field.
+  FakeDb without;
+  TestCaches without_caches;
+  with_table(without);
+  without.on("FROM `otel`.`otel_logs`", {log_row(1789867000000000100LL, 5, "old table")});
+  const auto old_table = service_over(without, without_caches).search(context, logs_host(), "local", parse_search(ranged(kStart5m)));
+  CHECK(old_table);
+  CHECK(!old_table.value->event_name);
+  CHECK(without.sqls.back().find("EventName") == std::string::npos);
+  CHECK(!parse(search_json(*old_table.value))["rows"][0].HasMember("event_name"));
+  without.on("ORDER BY Timestamp DESC", {});
+  without.on("ORDER BY Timestamp ASC", {log_row(1789867000000000100LL, 9, "anchor")});
+  const auto old_context = service_over(without, without_caches).context(context, logs_host(), "local",
+                                                                         parse_context(request({{"ts_ns", "1789867000000000100"}, {"tie", "9"}})));
+  CHECK(old_context && !parse(context_json(*old_context.value))["rows"][0].HasMember("event_name"));
+}
+
 void test_the_allowlist_is_in_every_statement() {
   HostSpec host = logs_host();
   host.otel.traces.service_allowlist = {"api*", "web"};
@@ -1605,6 +1753,9 @@ int main() {
   RUN(test_the_services_and_their_json);
   RUN(test_the_facets_are_cached_and_capped);
   RUN(test_the_values_of_a_field);
+  RUN(test_event_name_is_selected_filtered_and_faceted_when_the_table_has_it);
+  RUN(test_event_name_is_refused_when_the_table_has_no_such_column);
+  RUN(test_the_rows_carry_event_name_only_when_the_table_has_it);
   RUN(test_the_allowlist_is_in_every_statement);
   RUN(test_the_logs_clock_is_the_wall_clock_for_a_lookback);
   std::cout << g_checks << " checks, " << g_failures << " failures" << std::endl;

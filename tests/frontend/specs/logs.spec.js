@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { roundTrip } from '../helpers/app.js';
+import { requireInstance } from '../helpers/instances.js';
 
 // Logs explorer (/logs) against the otel_fixture logs. The ranges come from time_bounds in /api/logs/meta.
 // The Playwright browser runs in UTC. The absolute range strings in the URL are UTC too.
@@ -876,5 +877,97 @@ test.describe('logs on a touch phone', () => {
     await items.first().tap();
     await expect(menu).toBeHidden();
     await expect.poll(() => param(page, 'attr').length + param(page, 'service').length + param(page, 'sev').length + param(page, 'level').length).toBeGreaterThan(0);
+  });
+});
+
+// --- The column EventName (docs/logs.md, "EventName").
+// The fixture table of the default instance has no such column (the older exporter layout). The host `events` of the instance of
+// tests/config/otel-hosts.hcl (OTEL_HOSTS_BASE_URL) reads a table that has it: six fixed rows from 2026-09-12 10:00:00 UTC, every 10 seconds.
+
+test('logs: a table without EventName has no EventName column and no EventName field, and refuses a filter on it', async ({ page, request }) => {
+  const meta = await (await request.get('/api/logs/meta')).json();
+  expect(meta.features.event_name).toBe(false);
+  const win = await logsWindow(request, 10);
+  // The address names the column. The table cannot give it, so the table does not draw it.
+  await openLogs(page, logsUrl(win, '&cols=time,severity,service,event,body'));
+  await expect(page.locator('#logsTableHead .logsTable__th--event')).toHaveCount(0);
+  await expect(page.locator('#logsTableHead .logsTable__th')).toHaveText(['Time', 'Level', 'Service', 'Body']);
+  await page.locator('#logsColumnsButton').click();
+  await expect(page.locator('#logsColumnsMenu input[value="scope"]')).toHaveCount(1);
+  await expect(page.locator('#logsColumnsMenu input[value="event"]')).toHaveCount(0);
+  await page.mouse.click(5, 5);
+  // The Fields panel has no EventName, and the record panel has no such field.
+  await expect(field(page, 'SeverityText')).toBeVisible();
+  await expect(field(page, 'EventName')).toHaveCount(0);
+  await rows(page).first().click();
+  await expect(page.locator('#logsSidePanel .logsBodyText')).toBeVisible();
+  await expect(page.locator('#logsSidePanel .kvList__key', { hasText: /^EventName$/ })).toHaveCount(0);
+  // A filter on the field is refused with the reason. It is not a filter on an attribute that is called EventName.
+  await page.goto(logsUrl(win, '&attr=EventName%3Ddevice.connect'));
+  await expect(page.locator('#logsError')).toContainText('EventName', { timeout: 30_000 });
+  await expect(page.locator('#logsError')).toContainText('older exporter table layout');
+  await expect(page.locator('#logsTableMessage')).toContainText('Search failed');
+});
+
+test.describe('logs on a table with EventName', () => {
+  const OTEL_HOSTS = (process.env.OTEL_HOSTS_BASE_URL || '').replace(/\/$/, '');
+  test.use({ baseURL: OTEL_HOSTS || undefined });
+  const T0 = 1789207200000;
+  const eventsUrl = (extra = '') => `/observability/logs?from=${encodeURIComponent(fmt(T0 - 600000))}&to=${encodeURIComponent(fmt(T0 + 600000))}${extra}`;
+
+  test.beforeEach(async ({ page }) => {
+    requireInstance(test, 'OTEL_HOSTS_BASE_URL', OTEL_HOSTS);
+    await page.addInitScript(() => { try { localStorage.setItem('chdash.selectedHost', 'events'); } catch (_) {} });
+  });
+
+  test('logs: EventName is a column, a field of the record, a facet and an exact filter', async ({ page }) => {
+    await freshFields(page);
+    await openLogs(page, eventsUrl());
+    await expect(rows(page)).toHaveCount(6);
+    // The column is offered by the picker. It is not in the default columns.
+    await expect(page.locator('#logsTableHead .logsTable__th--event')).toHaveCount(0);
+    await page.locator('#logsColumnsButton').click();
+    await page.locator('#logsColumnsMenu input[value="event"]').check();
+    await page.mouse.click(5, 5);
+    await expect.poll(() => param(page, 'cols')).toEqual(['time,severity,service,event,body']);
+    await expect(page.locator('#logsTableHead .logsTable__th--event')).toHaveText('EventName');
+    const cells = page.locator('#logsTableRows .logsRow[data-row-id] .logsCell:nth-child(4)');
+    await expect.poll(async () => (await cells.allInnerTexts()).slice().sort()).toEqual(['', '', '', 'device.connect', 'device.connect', 'device.disconnect']);
+    // The column survives a reload.
+    await page.reload();
+    await expect(page.locator('#logsTableHead .logsTable__th--event')).toHaveText('EventName');
+    await expect(rows(page)).toHaveCount(6);
+
+    // The record panel shows the field. A record with no event has no such field.
+    await rows(page).filter({ hasText: 'device 1 disconnected' }).click();
+    const panel = page.locator('#logsSidePanel');
+    const eventRow = panel.locator('.kvList__row').filter({ has: page.locator('.kvList__key', { hasText: /^EventName$/ }) });
+    await expect(eventRow.locator('.kvList__value')).toHaveText('device.disconnect');
+    await rows(page).filter({ hasText: 'plain record one' }).click();
+    await expect(panel.locator('.logsBodyText')).toContainText('plain record one');
+    await expect(panel.locator('.kvList__key', { hasText: /^EventName$/ })).toHaveCount(0);
+
+    // The Fields panel lists it under Record, with its values. A value filters exactly.
+    // The record panel folds the Fields panel, so the test closes it first.
+    await page.locator('#logsSideClose').click();
+    await expect(field(page, 'EventName')).toBeVisible();
+    expect(await field(page, 'EventName').locator('xpath=..').getAttribute('data-facet-group')).toBe('column');
+    await field(page, 'EventName').locator('[data-facet-expand]').click();
+    await expect(fieldValue(page, 'EventName', 'device.connect').locator('.traceFacetValue__count')).toHaveText('2');
+    await expect(fieldValue(page, 'EventName', 'device.disconnect').locator('.traceFacetValue__count')).toHaveText('1');
+    await fieldValue(page, 'EventName', 'device.connect').locator('[data-facet-include]').check();
+    await expect.poll(() => param(page, 'attr')).toEqual(['EventName=device.connect']);
+    await expect(page.locator('#logsChips')).toContainText('EventName = device.connect');
+    await expect(rows(page)).toHaveCount(2);
+    for (const body of await page.locator('#logsTableRows .logsCell--body').allInnerTexts()) expect(body).toMatch(/^device \d connected$/);
+    // The other values of the field stay listed. Exclude one of them.
+    await expect(fieldValue(page, 'EventName', 'device.disconnect')).toBeVisible();
+    await page.locator('#logsChips .chip__remove').click();
+    await expect.poll(() => param(page, 'attr')).toEqual([]);
+    await expect(rows(page)).toHaveCount(6);
+    // The filter box takes the same filter, and the URL carries it.
+    await page.goto(eventsUrl('&attr=EventName!%3Ddevice.connect'));
+    await expect(rows(page)).toHaveCount(4);
+    await expect(page.locator('#logsChips')).toContainText('EventName');
   });
 });
